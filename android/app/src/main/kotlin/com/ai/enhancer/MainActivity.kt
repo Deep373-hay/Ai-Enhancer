@@ -1,22 +1,28 @@
 package com.ai.enhancer
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.WindowManager
-import io.flutter.embedding.android.FlutterActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -25,25 +31,108 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : FlutterActivity() {
+/**
+ * Main FlutterFragmentActivity host (API 26–36+):
+ * - Zero raw requestCode (uses ActivityResultContracts launchers).
+ * - Synchronous SharedPreferences .commit() for permanent settings/API keys.
+ * - ForegroundService job orchestration (photo, batch, video).
+ * - Real-ESRGAN ONNX model download/status/delete (stored permanently in filesDir/models/).
+ * - Silent auto in-app updater with signature verification.
+ */
+class MainActivity : FlutterFragmentActivity() {
 
     private val CHANNEL = "com.ai.enhancer/native"
     private val PROGRESS_CHANNEL = "com.ai.enhancer/progress"
-    private val PICK_MEDIA_CODE = 4201
     private val PREFS_NAME = "ai_enhancer_prefs"
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val modelCancelFlag = AtomicBoolean(false)
+
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingBatchResult: MethodChannel.Result? = null
     private var progressSink: EventChannel.EventSink? = null
     private var incomingSharedUri: Uri? = null
     private var incomingSharedMime: String? = null
+    private var lastDownloadedApk: File? = null
+
+    private lateinit var singlePickerLauncher: ActivityResultLauncher<Intent>
+    private lateinit var batchPickerLauncher: ActivityResultLauncher<Intent>
+    private lateinit var notifPermLauncher: ActivityResultLauncher<String>
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Register ActivityResult launchers BEFORE super.onCreate completion (no raw requestCode)
+        singlePickerLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { res ->
+            val pending = pendingPickResult
+            pendingPickResult = null
+            if (pending == null) return@registerForActivityResult
+            val uri = res.data?.data
+            if (res.resultCode != Activity.RESULT_OK || uri == null) {
+                pending.success(null)
+                return@registerForActivityResult
+            }
+            val hintMime = res.data?.type
+            executor.execute {
+                try {
+                    val info = copyUriToCacheAndInspect(uri, hintMime)
+                    mainHandler.post { pending.success(info) }
+                } catch (e: Exception) {
+                    mainHandler.post { pending.error("READ_ERR", e.message, null) }
+                }
+            }
+        }
+
+        batchPickerLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { res ->
+            val pending = pendingBatchResult
+            pendingBatchResult = null
+            if (pending == null) return@registerForActivityResult
+            if (res.resultCode != Activity.RESULT_OK || res.data == null) {
+                pending.success(emptyList<Map<String, Any>>())
+                return@registerForActivityResult
+            }
+            val uris = ArrayList<Uri>()
+            val clip = res.data?.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i).uri?.let { uris.add(it) }
+                }
+            } else {
+                res.data?.data?.let { uris.add(it) }
+            }
+            executor.execute {
+                val items = ArrayList<Map<String, Any>>()
+                for (u in uris) {
+                    try {
+                        items.add(copyUriToCacheAndInspect(u, null))
+                    } catch (_: Exception) {}
+                }
+                mainHandler.post { pending.success(items) }
+            }
+        }
+
+        notifPermLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { /* Permission granted or denied; service runs safely either way */ }
+
+        super.onCreate(savedInstanceState)
+
+        // Wire ForegroundService live callbacks into EventChannel
+        EnhancementService.eventListener = { event, payload ->
+            val msg = HashMap<String, Any?>(payload)
+            msg["event"] = event
+            emitEvent(msg)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // Keep window edge-to-edge & smooth 120Hz capable on supported displays
         try {
             window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -54,7 +143,6 @@ class MainActivity : FlutterActivity() {
 
         captureIncomingShare(intent)
 
-        // Register native TextureView video preview PlatformView
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "com.ai.enhancer/video_preview",
             VideoPreviewFactory(flutterEngine.dartExecutor.binaryMessenger)
@@ -97,9 +185,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun emitProgress(progress: Double, message: String) {
-        mainHandler.post {
-            progressSink?.success(mapOf("progress" to progress, "message" to message))
+    private fun emitEvent(map: Map<String, Any?>) {
+        mainHandler.post { progressSink?.success(map) }
+    }
+
+    private fun requestNotifPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                try { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) } catch (_: Exception) {}
+            }
         }
     }
 
@@ -118,7 +215,7 @@ class MainActivity : FlutterActivity() {
                     try {
                         val info = copyUriToCacheAndInspect(uri, mime)
                         mainHandler.post { result.success(info) }
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         mainHandler.post { result.success(null) }
                     }
                 }
@@ -144,10 +241,29 @@ class MainActivity : FlutterActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 try {
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(intent, PICK_MEDIA_CODE)
+                    singlePickerLauncher.launch(intent)
                 } catch (e: Exception) {
                     pendingPickResult = null
+                    result.error("PICK_ERR", e.message, null)
+                }
+            }
+
+            "pickBatchPhotos" -> {
+                if (pendingBatchResult != null) {
+                    result.error("BUSY", "Picker already open", null)
+                    return
+                }
+                pendingBatchResult = result
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try {
+                    batchPickerLauncher.launch(intent)
+                } catch (e: Exception) {
+                    pendingBatchResult = null
                     result.error("PICK_ERR", e.message, null)
                 }
             }
@@ -182,74 +298,144 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            "enhanceAndExportPhoto" -> {
-                val path = call.argument<String>("path") ?: ""
+            // ForegroundService job launch (never killed when screen turns off)
+            "startEnhancementJob" -> {
+                val kind = call.argument<String>("kind") ?: "photo"
+                val paths = call.argument<List<String>>("paths") ?: emptyList()
                 @Suppress("UNCHECKED_CAST")
                 val params = (call.argument<Map<String, Any?>>("params")) ?: emptyMap()
-                if (path.isEmpty() || !File(path).exists()) {
-                    result.error("NO_FILE", "Photo file not found", null)
+                if (paths.isEmpty()) {
+                    result.error("NO_FILE", "No media selected", null)
                     return
                 }
+                requestNotifPermissionIfNeeded()
+                try {
+                    EnhancementService.startJob(applicationContext, kind, paths, params)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("FGS_ERR", e.message, null)
+                }
+            }
+
+            "cancelEnhancementJob" -> {
+                try {
+                    EnhancementService.cancelJob(applicationContext)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("CANCEL_ERR", e.message, null)
+                }
+            }
+
+            // Real-ESRGAN ONNX Model management (saved permanently in filesDir/models/)
+            "getAiModelStatus" -> {
+                result.success(OnnxRealEsrganEngine.getModelStatus(applicationContext))
+            }
+
+            "downloadAiModel" -> {
+                modelCancelFlag.set(false)
                 executor.execute {
                     try {
-                        val res = PhotoEditEngine.processAndSave(applicationContext, path, params) { p, msg ->
-                            emitProgress(p, msg)
+                        val file = OnnxRealEsrganEngine.downloadModel(applicationContext, modelCancelFlag) { dl, total, msg ->
+                            emitEvent(
+                                mapOf(
+                                    "event" to "model_progress",
+                                    "downloadedBytes" to dl,
+                                    "totalBytes" to total,
+                                    "progress" to if (total > 0) dl.toDouble() / total.toDouble() else 0.0,
+                                    "message" to msg
+                                )
+                            )
                         }
                         mainHandler.post {
                             result.success(
                                 mapOf(
-                                    "savedUri" to res.savedUri,
-                                    "fileName" to res.fileName,
-                                    "width" to res.width,
-                                    "height" to res.height,
-                                    "fileSizeBytes" to res.fileSizeBytes,
-                                    "mode" to res.mode,
-                                    "elapsedMs" to res.elapsedMs,
-                                    "qualityPreset" to res.qualityPreset
+                                    "ready" to true,
+                                    "path" to file.absolutePath,
+                                    "sizeBytes" to file.length()
                                 )
                             )
                         }
-                    } catch (e: Throwable) {
+                    } catch (e: Exception) {
                         mainHandler.post {
-                            result.error("PHOTO_EXPORT_ERR", e.message ?: "Photo export failed", null)
+                            result.error("MODEL_ERR", e.message ?: "Model download failed", null)
                         }
                     }
                 }
             }
 
-            "editAndExportVideo" -> {
-                val path = call.argument<String>("path") ?: ""
-                @Suppress("UNCHECKED_CAST")
-                val params = (call.argument<Map<String, Any?>>("params")) ?: emptyMap()
-                if (path.isEmpty() || !File(path).exists()) {
-                    result.error("NO_FILE", "Video file not found", null)
-                    return
+            "cancelAiModelDownload" -> {
+                modelCancelFlag.set(true)
+                result.success(true)
+            }
+
+            "deleteAiModel" -> {
+                result.success(OnnxRealEsrganEngine.deleteModel(applicationContext))
+            }
+
+            // Auto in-app updater (NO Chrome, verifies PK magic + size > 1 MB + matching signature)
+            "getAppVersion" -> {
+                val (vName, vCode) = AppUpdater.getCurrentVersionInfo(applicationContext)
+                result.success(mapOf("versionName" to vName, "versionCode" to vCode))
+            }
+
+            "checkForUpdate" -> {
+                executor.execute {
+                    val info = AppUpdater.checkForUpdate(applicationContext)
+                    mainHandler.post { result.success(info) }
                 }
+            }
+
+            "downloadUpdateApk" -> {
+                val apkUrl = call.argument<String>("apkUrl") ?: ""
+                val fallbackUrl = call.argument<String>("downloadUrl")
                 executor.execute {
                     try {
-                        val res = VideoEditEngine.processAndSave(applicationContext, path, params) { p, msg ->
-                            emitProgress(p, msg)
-                        }
-                        mainHandler.post {
-                            result.success(
+                        val apk = AppUpdater.downloadApk(applicationContext, apkUrl, fallbackUrl) { dl, total ->
+                            emitEvent(
                                 mapOf(
-                                    "savedUri" to res.savedUri,
-                                    "fileName" to res.fileName,
-                                    "width" to res.width,
-                                    "height" to res.height,
-                                    "durationMs" to res.durationMs,
-                                    "fileSizeBytes" to res.fileSizeBytes,
-                                    "mode" to res.mode,
-                                    "elapsedMs" to res.elapsedMs,
-                                    "note" to res.note
+                                    "event" to "update_progress",
+                                    "downloadedBytes" to dl,
+                                    "totalBytes" to total,
+                                    "progress" to if (total > 0) dl.toDouble() / total.toDouble() else 0.0
                                 )
                             )
                         }
-                    } catch (e: Throwable) {
+                        lastDownloadedApk = apk
+                        val canInstall = AppUpdater.canInstallPackages(applicationContext)
                         mainHandler.post {
-                            result.error("VIDEO_EXPORT_ERR", e.message ?: "Video export failed", null)
+                            result.success(
+                                mapOf(
+                                    "ok" to true,
+                                    "path" to apk.absolutePath,
+                                    "sizeBytes" to apk.length(),
+                                    "canInstall" to canInstall
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        mainHandler.post {
+                            result.error(
+                                "UPDATE_ERR",
+                                e.message ?: "Update build is still uploading on GitHub. Please try again in 1–2 minutes.",
+                                null
+                            )
                         }
                     }
+                }
+            }
+
+            "launchDownloadedUpdate" -> {
+                val apk = lastDownloadedApk ?: File(cacheDir, "updates/update.apk")
+                if (!AppUpdater.canInstallPackages(applicationContext)) {
+                    AppUpdater.openInstallPermissionSettings(applicationContext)
+                    result.success(mapOf("launched" to false, "needsPermission" to true))
+                    return
+                }
+                try {
+                    AppUpdater.launchInstaller(applicationContext, apk)
+                    result.success(mapOf("launched" to true, "needsPermission" to false))
+                } catch (e: Exception) {
+                    result.error("INSTALL_ERR", e.message ?: "Could not launch installer", null)
                 }
             }
 
@@ -300,16 +486,12 @@ class MainActivity : FlutterActivity() {
                 val pkg = call.argument<String>("packageName")
                 val caption = call.argument<String>("caption")
                 try {
-                    if (caption != null && caption.isNotEmpty()) {
-                        copyText(caption)
-                    }
+                    if (!caption.isNullOrEmpty()) copyText(caption)
                     val uri = Uri.parse(uriStr)
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                         type = mime
                         putExtra(Intent.EXTRA_STREAM, uri)
-                        if (caption != null && caption.isNotEmpty()) {
-                            putExtra(Intent.EXTRA_TEXT, caption)
-                        }
+                        if (!caption.isNullOrEmpty()) putExtra(Intent.EXTRA_TEXT, caption)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         if (!pkg.isNullOrEmpty()) setPackage(pkg)
                     }
@@ -317,7 +499,6 @@ class MainActivity : FlutterActivity() {
                     startActivity(launch)
                     result.success(true)
                 } catch (_: Exception) {
-                    // Fallback to generic chooser if specific app isn't installed
                     try {
                         val fallback = Intent(Intent.ACTION_SEND).apply {
                             type = mime
@@ -338,10 +519,9 @@ class MainActivity : FlutterActivity() {
                 if (textToCopy.isNotEmpty()) copyText(textToCopy)
                 try {
                     if (url.isNotEmpty()) {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(intent)
+                        })
                     }
                     result.success(true)
                 } catch (e: Exception) {
@@ -365,9 +545,7 @@ class MainActivity : FlutterActivity() {
                     } else false
                 } catch (_: Exception) { false }
                 if (!launched && webFallback.isNotEmpty()) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webFallback)))
-                    } catch (_: Exception) {}
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webFallback))) } catch (_: Exception) {}
                 }
                 result.success(launched)
             }
@@ -375,29 +553,28 @@ class MainActivity : FlutterActivity() {
             "checkInstalledApps" -> {
                 val packages = call.argument<List<String>>("packages") ?: emptyList()
                 val installed = packages.filter { pkg ->
-                    try {
-                        packageManager.getLaunchIntentForPackage(pkg) != null
-                    } catch (_: Exception) { false }
+                    try { packageManager.getLaunchIntentForPackage(pkg) != null } catch (_: Exception) { false }
                 }
                 result.success(installed)
             }
 
             "savePrefs" -> {
-                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                val editor = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 @Suppress("UNCHECKED_CAST")
                 val map = call.argument<Map<String, Any?>>("values") ?: emptyMap()
                 for ((k, v) in map) {
                     when (v) {
-                        is String -> prefs.putString(k, v)
-                        is Boolean -> prefs.putBoolean(k, v)
-                        is Int -> prefs.putInt(k, v)
-                        is Double -> prefs.putFloat(k, v.toFloat())
-                        is Float -> prefs.putFloat(k, v)
-                        is Long -> prefs.putLong(k, v)
+                        is String -> editor.putString(k, v)
+                        is Boolean -> editor.putBoolean(k, v)
+                        is Int -> editor.putInt(k, v)
+                        is Double -> editor.putFloat(k, v.toFloat())
+                        is Float -> editor.putFloat(k, v)
+                        is Long -> editor.putLong(k, v)
                     }
                 }
-                prefs.apply()
-                result.success(true)
+                // Synchronous commit ensures API keys and preferences persist immediately to disk
+                val committed = editor.commit()
+                result.success(committed)
             }
 
             "loadPrefs" -> {
@@ -410,6 +587,7 @@ class MainActivity : FlutterActivity() {
                 val mem = ActivityManager.MemoryInfo()
                 am.getMemoryInfo(mem)
                 val (maxW, maxH) = VideoEditEngine.queryMaxEncoderSize()
+                val (vName, vCode) = AppUpdater.getCurrentVersionInfo(applicationContext)
                 val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
                 val totalRamMb = mem.totalMem / (1024 * 1024)
                 val availRamMb = mem.availMem / (1024 * 1024)
@@ -422,8 +600,10 @@ class MainActivity : FlutterActivity() {
                         "availRamMb" to availRamMb,
                         "maxHeapMb" to maxHeapMb,
                         "maxVideoEncoder" to "${maxW}×${maxH}",
-                        "photo16kPipeline" to "Streaming 16-row YCbCr JPEG (<24 MB RAM)",
-                        "appVersion" to "1.0.0",
+                        "aiModelReady" to OnnxRealEsrganEngine.isModelReady(applicationContext),
+                        "aiModelPath" to OnnxRealEsrganEngine.getModelFile(applicationContext).absolutePath,
+                        "photo16kPipeline" to "ONNX Real-ESRGAN 4x + 2-Pass GPU + 16-row JPEG",
+                        "appVersion" to "$vName ($vCode)",
                         "developer" to "Deep"
                     )
                 )
@@ -487,30 +667,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == PICK_MEDIA_CODE) {
-            val pending = pendingPickResult
-            pendingPickResult = null
-            if (pending == null) return
-            if (resultCode != Activity.RESULT_OK || data?.data == null) {
-                pending.success(null)
-                return
-            }
-            val uri = data.data!!
-            executor.execute {
-                try {
-                    val info = copyUriToCacheAndInspect(uri, data.type)
-                    mainHandler.post { pending.success(info) }
-                } catch (e: Exception) {
-                    mainHandler.post { pending.error("READ_ERR", e.message, null) }
-                }
-            }
-        }
-    }
-
     override fun onDestroy() {
+        EnhancementService.eventListener = null
+        modelCancelFlag.set(true)
         executor.shutdownNow()
         super.onDestroy()
     }

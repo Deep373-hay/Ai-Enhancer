@@ -13,7 +13,40 @@ void main() {
     expect(AiMode.neon.openaiModel, 'gpt-4o-mini');
   });
 
-  test('Local Free AI parses English, Banglish, Bengali & video edits', () async {
+  test('AppSettings persists enhancerEngine, aiTileSize, and API keys', () {
+    const s = AppSettings(
+      aiMode: AiMode.helium,
+      geminiApiKey: 'test-gemini',
+      enhancerEngine: 'fast_gpu',
+      aiTileSize: 192,
+    );
+    final roundTrip = AppSettings.fromPrefs(s.toPrefs());
+    expect(roundTrip.aiMode, AiMode.helium);
+    expect(roundTrip.geminiApiKey, 'test-gemini');
+    expect(roundTrip.enhancerEngine, 'fast_gpu');
+    expect(roundTrip.aiTileSize, 192);
+  });
+
+  test('UpdateInfo and AiModelStatus parse cleanly', () {
+    final u = UpdateInfo.fromMap({
+      'hasUpdate': true,
+      'currentVersion': '1.0.0',
+      'currentVersionCode': 1,
+      'latestVersion': '1.1.0',
+      'latestVersionCode': 2,
+      'releaseNotes': 'Upgrade',
+      'apkUrl': 'https://example.com/app.apk',
+      'downloadUrl': 'https://example.com/latest.apk',
+    });
+    expect(u.hasUpdate, true);
+    expect(u.latestVersionCode, 2);
+
+    final m = AiModelStatus.fromMap({'ready': true, 'sizeBytes': 4871181});
+    expect(m.ready, true);
+    expect(m.sizeLabel, '4.65 MB');
+  });
+
+  test('Local Free AI parses English, Banglish, Bengali & video edits with clean English replies', () async {
     const settings = AppSettings(aiMode: AiMode.helium, aiProvider: AiProvider.local);
 
     final r1 = await AiEngine.processPrompt(
@@ -44,13 +77,22 @@ void main() {
     expect(r2.editPatch['aspectRatio'], '9:16');
 
     final r3 = await AiEngine.processPrompt(
+      prompt: 'reset original',
+      settings: settings,
+      currentParams: EditParams.neutral,
+      media: null,
+    );
+    expect(r3.resetFirst, true);
+    expect(r3.reply.contains('reset'), true);
+
+    final r4 = await AiEngine.processPrompt(
       prompt: '{"reply":"Custom look","edits":{"contrast":33,"grayscale":true}}',
       settings: settings,
       currentParams: EditParams.neutral,
       media: null,
     );
-    expect(r3.editPatch['contrast'], 33);
-    expect(r3.editPatch['grayscale'], true);
+    expect(r4.editPatch['contrast'], 33);
+    expect(r4.editPatch['grayscale'], true);
   });
 
   test('Color matrix has 20 valid finite entries', () {
@@ -69,5 +111,7 @@ void main() {
     expect(find.text('Enhance'), findsOneWidget);
     expect(find.text('AI Studio'), findsOneWidget);
     expect(find.text('Hub & Dev'), findsOneWidget);
+    expect(find.text('Real-ESRGAN 4× AI'), findsOneWidget);
+    expect(find.text('Fast 2-Pass GPU'), findsOneWidget);
   });
 }

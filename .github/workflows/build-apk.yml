@@ -4,6 +4,8 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+  schedule:
+    - cron: '0 0 */5 * *'
 
 permissions:
   contents: write
@@ -13,40 +15,120 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+
+      - name: Restore cached release keystore (fallback)
+        id: cache_ks
+        uses: actions/cache@v4
+        with:
+          path: .keystore/upload-key.jks
+          key: ai-enhancer-upload-keystore-v1
+
+      - name: Prepare permanent PKCS12 release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p .keystore
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Restoring permanent upload keystore from KEYSTORE_BASE64 secret..."
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > .keystore/upload-key.jks
+          elif [ -f ".keystore/upload-key.jks" ]; then
+            echo "Restoring permanent upload keystore from actions/cache fallback..."
+          else
+            echo "::error::Missing permanent signing keystore! Set KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS (upload), and KEY_PASSWORD repository secrets (or seed .keystore/upload-key.jks in cache). Refusing to silently generate a random keystore so in-place updates never break."
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing KEYSTORE_PASSWORD repository secret."
+            exit 1
+          fi
+          ALIAS="${KEY_ALIAS:-upload}"
+          keytool -list -keystore .keystore/upload-key.jks -storetype PKCS12 -alias "$ALIAS" -storepass "$KEYSTORE_PASSWORD" > /dev/null
+          echo "Verified PKCS12 keystore alias '$ALIAS' successfully."
+
       - name: Install dependencies
         run: flutter pub get
-      - name: Analyze & Test
+
+      - name: Analyze & Unit Tests
         run: |
           flutter analyze
           flutter test
-      - name: Build Release APK
+
+      - name: Extract version from pubspec.yaml
+        id: ver
         run: |
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk Ai-Enhancer-v1.0.0.apk
-      - name: Upload APK Artifact
+          VER_RAW=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}')
+          VER_NAME=$(echo "$VER_RAW" | cut -d'+' -f1)
+          VER_CODE=$(echo "$VER_RAW" | cut -d'+' -f2)
+          echo "name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building Ai Enhancer v$VER_NAME (versionCode $VER_CODE)"
+
+      - name: Build Release APK (R8 shrunk, arm64-v8a + armeabi-v7a)
+        run: flutter build apk --release
+
+      - name: Zipalign and permanently sign release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+          ALIAS="${KEY_ALIAS:-upload}"
+          export KPASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          RAW_APK="build/app/outputs/flutter-apk/app-release.apk"
+          ALIGNED_APK="build/app/outputs/flutter-apk/app-release-aligned.apk"
+          OUT_VER="Ai-Enhancer-v${{ steps.ver.outputs.name }}.apk"
+          OUT_LATEST="Ai-Enhancer-latest.apk"
+
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks .keystore/upload-key.jks \
+            --ks-type PKCS12 \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass "env:KEYSTORE_PASSWORD" \
+            --key-pass "env:KPASS" \
+            --out "$OUT_VER" \
+            "$ALIGNED_APK"
+          cp "$OUT_VER" "$OUT_LATEST"
+          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$OUT_VER"
+          ls -lh "$OUT_VER" "$OUT_LATEST"
+
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Ai-Enhancer-APK
-          path: Ai-Enhancer-v1.0.0.apk
-      - name: Publish Latest Release
-        if: startsWith(github.ref, 'refs/heads/main')
+          path: |
+            Ai-Enhancer-v${{ steps.ver.outputs.name }}.apk
+            Ai-Enhancer-latest.apk
+
+      - name: Publish Release APKs (Versioned + Latest)
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: Ai Enhancer v1.0.0 (8K & 16K Studio)
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: Ai Enhancer v${{ steps.ver.outputs.name }} (Real-ESRGAN 4x + GPU 2-Pass)
+          make_latest: true
           body: |
-            Personal Photo & Video Editing AI Studio up to 8K & 16K.
-            - **iOS 27 Liquid Glass UI** with dark rainbow glowing animations
-            - **2 Modes**: Photo Quality Enhancer (up to 16K streaming JPEG) + ChatGPT-style AI Photo & Video Editor
-            - **AI Engine Modes**: Neon, Argon, Helium
-            - **Free AI & Apps Hub**: Offline Local AI (EN/BN/Banglish), Gemini Free API, ChatGPT API, OpenRouter Free, Groq Free, Snapseed, CapCut, VN, Lightroom, Photopea & more
-            - **Developed by Deep**
-          files: Ai-Enhancer-v1.0.0.apk
+            **Ai Enhancer v${{ steps.ver.outputs.name }}** (`com.ai.enhancer`, versionCode `${{ steps.ver.outputs.code }}`) — **Developed by Deep**
+            - **Real-ESRGAN 4× ONNX AI** upscaler (multi-threaded CPU, OOM-safe tiled Canvas draw, stored permanently in `filesDir/models/`)
+            - **Fast Mode: 2-Pass GPU Super-Resolution Shader** (16-tap Catmull-Rom de-blocking + Anime4K Sobel edge reconstruction + luma-only CAS)
+            - **Video Fixes:** `ALL_CODECS` HW + SW encoder fallback (`c2.android.hevc.encoder` / `avc`), BT.709 limited-range SDR color tags, portrait landscape-encode + `-90°` + `orientationHint(90)`
+            - **Background Safety:** Android `ForegroundService` (`dataSync` / `mediaProcessing`) with live progress, ETA, Cancel action & completion alert
+            - **Permanent Signing & Auto In-App Updater:** Signed permanently with `upload-key.jks`, auto-checks `remote.json`, verifies `PK` magic + size + matching certificate before install
+          files: |
+            Ai-Enhancer-v${{ steps.ver.outputs.name }}.apk
+            Ai-Enhancer-latest.apk

@@ -585,7 +585,7 @@ Current edits: ${jsonEncode(current.toMap(aiMode: mode))}
         !has(['photo', 'video', 'edit', '8k', '16k', 'filter', 'color', 'bright', 'dark', 'crop'])) {
       return AiEditResponse(
         reply:
-            'Ami Ai Enhancer — sudhu **Photo & Video Editing (up to 8K & 16K)** er jonno banano! Photo ba video select kore bolo kemon look lagbe (jemon: *"8K cinematic sunset"*, *"HDR pop"*, *"B&W moody"*, ba *"slow mo 0.5x"*).',
+            'I am Ai Enhancer — built exclusively for Photo & Video Editing (up to 8K & 16K). Select a photo or video and describe the look you want (for example: "8K cinematic sunset", "HDR pop", "B&W moody", or "slow mo 0.5x").',
         editPatch: const {},
         providerUsed: 'Local Free • ${mode.label}',
         changedLabels: const [],
@@ -594,7 +594,7 @@ Current edits: ${jsonEncode(current.toMap(aiMode: mode))}
 
     if (has(['reset', 'clear edit', 'original', 'normal koro', 'undo all', 'রিসেট', 'আগের মতো'])) {
       return _buildResponseFromPatch(
-        reply: 'Sob edit reset kore original look e fire aslam! Ready for your next 8K/16K look.',
+        reply: 'All edits have been reset to the original look. Ready for your next 8K/16K edit.',
         patch: const {'resolution': 'original'},
         resetFirst: true,
         providerUsed: 'Local Free • ${mode.label}',

@@ -12,6 +12,10 @@ class HubDevScreen extends StatefulWidget {
   final ExportResult? lastExport;
   final Map<String, dynamic> diagnostics;
   final Set<String> installedPackages;
+  final AiModelStatus modelStatus;
+  final bool checkingUpdate;
+  final VoidCallback onCheckForUpdate;
+  final VoidCallback onDeleteModel;
   final ValueChanged<AppSettings> onSettingsChanged;
   final ValueChanged<String> onNotify;
 
@@ -23,6 +27,10 @@ class HubDevScreen extends StatefulWidget {
     required this.lastExport,
     required this.diagnostics,
     required this.installedPackages,
+    required this.modelStatus,
+    required this.checkingUpdate,
+    required this.onCheckForUpdate,
+    required this.onDeleteModel,
     required this.onSettingsChanged,
     required this.onNotify,
   });
@@ -144,7 +152,7 @@ class _HubDevScreenState extends State<HubDevScreen> {
                           ),
                         ),
                         Text(
-                          'Ai Enhancer v1.0.0 • Photo & Video 8K/16K',
+                          'Ai Enhancer v1.1.0 • Photo & Video 8K/16K',
                           style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11),
                         ),
                       ],
@@ -152,6 +160,51 @@ class _HubDevScreenState extends State<HubDevScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: GlassChip(
+                      label: widget.checkingUpdate ? 'Checking...' : 'Check for Updates',
+                      icon: Icons.system_update_rounded,
+                      selected: true,
+                      accent: const Color(0xFF34D399),
+                      onTap: widget.checkingUpdate ? null : widget.onCheckForUpdate,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GlassChip(
+                    label: 'Tile ${s.aiTileSize}px',
+                    icon: Icons.grid_view_rounded,
+                    onTap: () {
+                      final next = s.aiTileSize == 128 ? 160 : (s.aiTileSize == 160 ? 192 : 128);
+                      widget.onSettingsChanged(s.copyWith(aiTileSize: next));
+                      widget.onNotify('Real-ESRGAN tile size set to ${next}px.');
+                    },
+                  ),
+                ],
+              ),
+              if (widget.modelStatus.ready) ...[
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Model stored permanently (${widget.modelStatus.sizeLabel})',
+                        style: const TextStyle(color: Color(0xFF34D399), fontSize: 10.8, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: widget.onDeleteModel,
+                      child: const Text(
+                        'Remove Model',
+                        style: TextStyle(color: Color(0xFFFB7185), fontSize: 10.8, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 14),
               const Text(
                 'AI Mode (Gemini-Style Editing Core)',

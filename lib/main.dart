@@ -39,7 +39,7 @@ class AiEnhancerApp extends StatelessWidget {
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFF38BDF8),
           secondary: Color(0xFF00F5D4),
-          surface: Color(0xFF0A0D18),
+          surface: Color(0xFF10131F),
         ),
       ),
       home: const AiEnhancerShell(),
@@ -54,25 +54,44 @@ class AiEnhancerShell extends StatefulWidget {
   State<AiEnhancerShell> createState() => _AiEnhancerShellState();
 }
 
-class _AiEnhancerShellState extends State<AiEnhancerShell> {
+class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
   AppSettings _settings = const AppSettings();
   MediaAsset? _media;
   EditParams _params = EditParams.autoEnhance(AiMode.argon, resolution: ResolutionPreset.r8k);
   final List<EditParams> _undoStack = [];
   final List<ChatMessage> _messages = [];
+
+  AiModelStatus _modelStatus = const AiModelStatus();
+  bool _downloadingModel = false;
+  double _modelProgress = 0.0;
+  String _modelStatusText = '';
+
   bool _thinking = false;
   bool _exporting = false;
   double _exportProgress = 0.0;
   String _exportStatus = '';
   ExportResult? _lastExport;
+
+  bool _checkingUpdate = false;
+  DateTime? _lastUpdateCheck;
+  bool _updateSheetOpen = false;
+  double _updateDlProgress = 0.0;
+  int _updateDlBytes = 0;
+  int _updateTotalBytes = 0;
+  String? _updateError;
+  bool _updateDownloading = false;
+  bool _updateReadyToInstall = false;
+  StateSetter? _updateSheetSetState;
+
   Map<String, dynamic> _diagnostics = const {'developer': 'Deep'};
   Set<String> _installedApps = <String>{};
-  StreamSubscription<ProgressEvent>? _progressSub;
+  StreamSubscription<BridgeEvent>? _eventSub;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _messages.add(
       ChatMessage(
         id: 'welcome',
@@ -80,27 +99,31 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         aiMode: AiMode.argon,
         providerBadge: 'Ai Enhancer • Developed by Deep',
         text:
-            'Welcome! Ami Ai Enhancer — sudhu **Photo & Video Editing (up to 8K & 16K)** er jonno banano.\n\n'
-            '• Photo ba Video add koro (+ icon)\n'
-            '• English, বাংলা বা Banglish e bolo kemon edit lagbe\n'
-            '• Free Local AI built-in — ar proyojon hole Gemini, ChatGPT, OpenRouter, Groq & free editing apps (Snapseed, CapCut, VN, Photopea) Hub theke connect korte paro!',
+            'Welcome! I am Ai Enhancer — built exclusively for Photo & Video Editing up to 8K & 16K.\n\n'
+            '• Tap + to add a photo or video\n'
+            '• Describe any edit naturally (cinematic, golden hour, B&W, HDR, slow motion, mute, crop)\n'
+            '• Real-ESRGAN 4× ONNX AI & 2-Pass GPU super-resolution run offline in the background, and you can link free Gemini, ChatGPT, OpenRouter, Groq & editing apps in Hub & Dev.',
         time: DateTime.now(),
       ),
     );
     _bootstrap();
   }
 
-  Future<void> _bootstrap() async {
-    _progressSub = NativeBridge.progressStream.listen((ev) {
-      if (mounted && _exporting) {
-        setState(() {
-          _exportProgress = ev.progress;
-          _exportStatus = ev.message;
-        });
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final last = _lastUpdateCheck;
+      if (last == null || DateTime.now().difference(last) > const Duration(minutes: 30)) {
+        _checkForUpdate(manual: false);
       }
-    });
+    }
+  }
+
+  Future<void> _bootstrap() async {
+    _eventSub = NativeBridge.eventStream.listen(_handleBridgeEvent);
 
     final loaded = await NativeBridge.loadSettings();
+    final modelStat = await NativeBridge.getAiModelStatus();
     final diag = await NativeBridge.getDeviceDiagnostics();
     final pkgs = kConnectedApps.map((a) => a.packageName).whereType<String>().toList();
     final installed = await NativeBridge.checkInstalledApps(pkgs);
@@ -109,6 +132,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
     if (!mounted) return;
     setState(() {
       _settings = loaded;
+      _modelStatus = modelStat;
       _diagnostics = diag;
       _installedApps = installed;
       if (shared != null) {
@@ -116,11 +140,87 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         _tabIndex = shared.isVideo ? 1 : 0;
       }
     });
+
+    // Automatic silent startup update check (root level)
+    unawaited(_checkForUpdate(manual: false));
+  }
+
+  void _handleBridgeEvent(BridgeEvent ev) {
+    if (!mounted) return;
+    switch (ev.event) {
+      case 'progress':
+        setState(() {
+          _exporting = true;
+          _exportProgress = ev.progress;
+          _exportStatus = ev.message;
+        });
+        break;
+      case 'done':
+        final d = ev.data;
+        final isVideo = d['isVideo'] as bool? ?? false;
+        final result = ExportResult(
+          savedUri: d['savedUri'] as String? ?? '',
+          fileName: d['fileName'] as String? ?? (isVideo ? 'AiEnhancer.mp4' : 'AiEnhancer.jpg'),
+          width: (d['width'] as num?)?.toInt() ?? 0,
+          height: (d['height'] as num?)?.toInt() ?? 0,
+          fileSizeBytes: (d['fileSizeBytes'] as num?)?.toInt() ?? 0,
+          elapsedMs: (d['elapsedMs'] as num?)?.toInt() ?? 0,
+          mode: d['mode'] as String? ?? _settings.aiMode.name,
+          presetOrNote: (isVideo ? d['note'] : d['qualityPreset']) as String? ?? '',
+          isVideo: isVideo,
+        );
+        final batchCount = (d['batchCount'] as num?)?.toInt();
+        setState(() {
+          _exporting = false;
+          _exportProgress = 1.0;
+          _lastExport = result;
+        });
+        if (batchCount != null && batchCount > 1) {
+          _toast('Batch complete: saved $batchCount photos to Pictures/AiEnhancer!');
+        } else {
+          _toast(
+            result.isVideo
+                ? 'Saved MP4 ${result.width}×${result.height} (${result.sizeLabel}) to Movies/AiEnhancer!'
+                : 'Saved ${result.width}×${result.height} (${result.sizeLabel}) to Pictures/AiEnhancer!',
+          );
+        }
+        break;
+      case 'cancelled':
+        setState(() {
+          _exporting = false;
+          _exportProgress = 0.0;
+          _exportStatus = '';
+        });
+        _toast('Enhancement cancelled.');
+        break;
+      case 'error':
+        setState(() {
+          _exporting = false;
+          _exportProgress = 0.0;
+          _exportStatus = '';
+        });
+        _toast('Export failed: ${ev.message}');
+        break;
+      case 'model_progress':
+        setState(() {
+          _downloadingModel = true;
+          _modelProgress = ev.progress;
+          _modelStatusText = ev.message;
+        });
+        break;
+      case 'update_progress':
+        _updateDlBytes = ev.downloadedBytes;
+        _updateTotalBytes = ev.totalBytes;
+        _updateDlProgress = ev.progress;
+        _updateSheetSetState?.call(() {});
+        break;
+    }
   }
 
   @override
   void dispose() {
-    _progressSub?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _eventSub?.cancel();
     super.dispose();
   }
 
@@ -131,7 +231,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
       SnackBar(
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.fromLTRB(18, 0, 18, 92),
-        backgroundColor: const Color(0xEE111626),
+        backgroundColor: const Color(0xFF141928),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: _settings.aiMode.primaryAccent.withValues(alpha: 0.55), width: 0.9),
@@ -157,6 +257,40 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
     });
   }
 
+  Future<void> _downloadAiModel() async {
+    if (_downloadingModel) return;
+    setState(() {
+      _downloadingModel = true;
+      _modelProgress = 0.02;
+      _modelStatusText = 'Connecting to Hugging Face...';
+    });
+    try {
+      final status = await NativeBridge.downloadAiModel();
+      if (!mounted) return;
+      setState(() {
+        _downloadingModel = false;
+        _modelStatus = status;
+        _modelStatusText = '';
+      });
+      _toast('Real-ESRGAN 4× model downloaded and saved permanently!');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloadingModel = false;
+        _modelStatusText = '';
+      });
+      _toast('Model download failed: ${e.toString().replaceFirst("PlatformException(", "")}');
+    }
+  }
+
+  Future<void> _deleteAiModel() async {
+    await NativeBridge.deleteAiModel();
+    final st = await NativeBridge.getAiModelStatus();
+    if (!mounted) return;
+    setState(() => _modelStatus = st);
+    _toast('Removed Real-ESRGAN model from local storage.');
+  }
+
   Future<void> _pickMedia(String type, {int? switchTab}) async {
     try {
       final picked = await NativeBridge.pickMedia(type: type);
@@ -180,6 +314,30 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
     }
   }
 
+  Future<void> _pickBatchAndEnhance() async {
+    if (_exporting) return;
+    try {
+      final assets = await NativeBridge.pickBatchPhotos();
+      if (assets.isEmpty || !mounted) return;
+      setState(() {
+        _exporting = true;
+        _exportProgress = 0.03;
+        _exportStatus = 'Starting batch enhancement for ${assets.length} photos...';
+      });
+      await NativeBridge.startEnhancementJob(
+        kind: 'batch',
+        paths: assets.map((a) => a.path).toList(),
+        params: _params,
+        settings: _settings,
+      );
+      _toast('Batch started in background (${assets.length} photos). You can lock the screen safely.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _exporting = false);
+      _toast('Batch start failed: $e');
+    }
+  }
+
   Future<void> _tryDemoPhoto() async {
     try {
       final demo = await NativeBridge.loadDemoPhoto();
@@ -188,7 +346,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         _media = demo;
         _params = EditParams.autoEnhance(_settings.aiMode, resolution: ResolutionPreset.r8k);
       });
-      _toast('Loaded Kolkata demo photo — slide Before/After!');
+      _toast('Loaded demo photo — drag the Before/After slider!');
     } catch (e) {
       _toast('Demo load error: $e');
     }
@@ -247,24 +405,18 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
     if (m == null || _exporting) return;
     setState(() {
       _exporting = true;
-      _exportProgress = 0.04;
-      _exportStatus = m.isVideo ? 'Starting hardware video pipeline...' : 'Starting ${ _params.resolution.label.toUpperCase()} streaming pipeline...';
+      _exportProgress = 0.03;
+      _exportStatus = m.isVideo
+          ? 'Starting background BT.709 video pipeline...'
+          : 'Starting background ${_params.resolution.label.toUpperCase()} pipeline...';
     });
 
     try {
-      final result = m.isVideo
-          ? await NativeBridge.exportVideo(path: m.path, params: _params, aiMode: _settings.aiMode)
-          : await NativeBridge.exportPhoto(path: m.path, params: _params, aiMode: _settings.aiMode);
-      if (!mounted) return;
-      setState(() {
-        _exporting = false;
-        _exportProgress = 1.0;
-        _lastExport = result;
-      });
-      _toast(
-        result.isVideo
-            ? 'Saved MP4 ${result.width}×${result.height} (${result.sizeLabel}) to Movies/AiEnhancer!'
-            : 'Saved ${result.presetOrNote} ${result.width}×${result.height} (${result.sizeLabel})!',
+      await NativeBridge.startEnhancementJob(
+        kind: m.isVideo ? 'video' : 'photo',
+        paths: [m.path],
+        params: _params,
+        settings: _settings,
       );
     } catch (e) {
       if (!mounted) return;
@@ -272,15 +424,244 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         _exporting = false;
         _exportStatus = '';
       });
-      _toast('Export failed: ${e.toString().replaceFirst("PlatformException(", "")}');
+      _toast('Could not start background export: $e');
     }
+  }
+
+  Future<void> _checkForUpdate({required bool manual}) async {
+    if (_checkingUpdate) return;
+    _lastUpdateCheck = DateTime.now();
+    if (mounted) setState(() => _checkingUpdate = true);
+    final info = await NativeBridge.checkForUpdate();
+    if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+
+    if (info.hasUpdate) {
+      if (!_updateSheetOpen) _showOpaqueUpdateSheet(info);
+    } else if (manual) {
+      _toast(info.error ?? 'You are already on the latest version (v${info.currentVersion}).');
+    }
+  }
+
+  void _showOpaqueUpdateSheet(UpdateInfo info) {
+    _updateSheetOpen = true;
+    _updateDlProgress = 0.0;
+    _updateDlBytes = 0;
+    _updateTotalBytes = 0;
+    _updateError = null;
+    _updateDownloading = false;
+    _updateReadyToInstall = false;
+
+    String fmtMb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1);
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: true,
+      backgroundColor: const Color(0xFF10131F),
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          _updateSheetSetState = setSheetState;
+          Future<void> startDownload() async {
+            setSheetState(() {
+              _updateDownloading = true;
+              _updateError = null;
+              _updateDlProgress = 0.0;
+              _updateDlBytes = 0;
+              _updateTotalBytes = 0;
+            });
+            try {
+              final res = await NativeBridge.downloadUpdateApk(
+                apkUrl: info.apkUrl,
+                downloadUrl: info.downloadUrl,
+              );
+              if (res['ok'] == true) {
+                setSheetState(() {
+                  _updateDownloading = false;
+                  _updateReadyToInstall = true;
+                });
+                final inst = await NativeBridge.launchDownloadedUpdate();
+                if (inst['needsPermission'] == true) {
+                  setSheetState(() {
+                    _updateError =
+                        'Allow "Install unknown apps" for Ai Enhancer, then tap Install Update again.';
+                  });
+                }
+              }
+            } catch (e) {
+              setSheetState(() {
+                _updateDownloading = false;
+                _updateReadyToInstall = false;
+                _updateError = e.toString().replaceAll(RegExp(r'^PlatformException\([^,]+,\s*|\s*,[^)]*\)$'), '');
+              });
+            }
+          }
+
+          Future<void> installNow() async {
+            try {
+              final inst = await NativeBridge.launchDownloadedUpdate();
+              if (inst['needsPermission'] == true) {
+                setSheetState(() {
+                  _updateError =
+                      'Allow "Install unknown apps" for Ai Enhancer, then tap Install Update again.';
+                });
+              }
+            } catch (e) {
+              setSheetState(() {
+                _updateError = e.toString().replaceAll(RegExp(r'^PlatformException\([^,]+,\s*|\s*,[^)]*\)$'), '');
+              });
+            }
+          }
+
+          // 100% solid opaque Material 3 update sheet
+          return Container(
+            color: const Color(0xFF10131F),
+            padding: const EdgeInsets.fromLTRB(22, 14, 22, 28),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF334155),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(Icons.system_update_rounded, color: Color(0xFF38BDF8), size: 26),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Update Available • v${info.latestVersion}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              'Installed: v${info.currentVersion} (${info.currentVersionCode}) → New build ${info.latestVersionCode}',
+                              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF171C2C),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFF28324A)),
+                    ),
+                    child: Text(
+                      info.releaseNotes.isNotEmpty
+                          ? info.releaseNotes
+                          : 'Bug fixes, speed improvements, and enhanced upscaling.',
+                      style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 12.6, height: 1.45),
+                    ),
+                  ),
+                  if (_updateDownloading) ...[
+                    const SizedBox(height: 16),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(99),
+                      child: LinearProgressIndicator(
+                        value: _updateTotalBytes > 0 ? _updateDlProgress.clamp(0.02, 1.0) : null,
+                        minHeight: 8,
+                        backgroundColor: const Color(0xFF242B3D),
+                        valueColor: const AlwaysStoppedAnimation(Color(0xFF38BDF8)),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _updateTotalBytes > 0
+                          ? 'Downloading update: ${fmtMb(_updateDlBytes)} MB / ${fmtMb(_updateTotalBytes)} MB'
+                          : 'Downloading update: ${fmtMb(_updateDlBytes)} MB...',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                  if (_updateError != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2C1720),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFFB7185)),
+                      ),
+                      child: Text(
+                        _updateError!,
+                        style: const TextStyle(color: Color(0xFFFECDD3), fontSize: 12.2, height: 1.35),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF38BDF8),
+                      foregroundColor: const Color(0xFF05050B),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                    onPressed: _updateDownloading
+                        ? null
+                        : (_updateReadyToInstall ? installNow : startDownload),
+                    icon: Icon(_updateReadyToInstall ? Icons.install_mobile_rounded : Icons.download_rounded),
+                    label: Text(
+                      _updateDownloading
+                          ? 'Downloading...'
+                          : (_updateReadyToInstall ? 'Install Update' : 'Download & Install'),
+                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Later', style: TextStyle(color: Color(0xFF94A3B8), fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    ).whenComplete(() {
+      _updateSheetOpen = false;
+      _updateSheetSetState = null;
+    });
   }
 
   Future<void> _bridgeExternalAi(String url, String prompt, String name) async {
     final fullPrompt =
         'Act as an 8K/16K Photo & Video Editor assistant for Ai Enhancer. Return ONLY JSON {"reply":"...","edits":{exposure,brightness,contrast,saturation,vibrance,warmth,tint,highlights,shadows,sharpness,clarity,denoise,vignette,fade,sepia,grain,grayscale,aspectRatio,resolution,speed,mute}} for this edit request: $prompt';
     await NativeBridge.copyAndOpenUrl(url: url, copyText: fullPrompt);
-    _toast('Copied JSON edit prompt — paste into $name free, then paste reply back here!');
+    _toast('Copied edit prompt — paste it into $name, then paste the JSON reply back here.');
   }
 
   @override
@@ -290,15 +671,24 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         media: _media,
         params: _params,
         settings: _settings,
+        modelStatus: _modelStatus,
+        downloadingModel: _downloadingModel,
+        modelProgress: _modelProgress,
+        modelStatusText: _modelStatusText,
         exporting: _exporting,
         exportProgress: _exportProgress,
         exportStatus: _exportStatus,
         lastExport: _lastExport,
         onParamsChanged: (p) => _setParams(p),
         onModeChanged: (m) => _updateSettings(_settings.copyWith(aiMode: m)),
+        onEngineChanged: (e) => _updateSettings(_settings.copyWith(enhancerEngine: e)),
+        onDownloadModel: _downloadAiModel,
+        onCancelModelDownload: () => NativeBridge.cancelAiModelDownload(),
         onPickPhoto: () => _pickMedia('image', switchTab: 0),
+        onPickBatchPhotos: _pickBatchAndEnhance,
         onTryDemo: _tryDemoPhoto,
         onExport: _exportCurrent,
+        onCancelExport: () => NativeBridge.cancelEnhancementJob(),
         onSendToStudio: () => setState(() => _tabIndex = 1),
         onShareExport: (r) => NativeBridge.shareUri(
           uri: r.savedUri,
@@ -319,7 +709,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         onParamsChanged: (p) => _setParams(p),
         onRestoreSnapshot: (p) {
           _setParams(p, recordUndo: true);
-          _toast('Applied edit snapshot!');
+          _toast('Applied edit snapshot.');
         },
         onModeChanged: (m) => _updateSettings(_settings.copyWith(aiMode: m)),
         onUndo: () {
@@ -341,6 +731,10 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> {
         lastExport: _lastExport,
         diagnostics: _diagnostics,
         installedPackages: _installedApps,
+        modelStatus: _modelStatus,
+        checkingUpdate: _checkingUpdate,
+        onCheckForUpdate: () => _checkForUpdate(manual: true),
+        onDeleteModel: _deleteAiModel,
         onSettingsChanged: _updateSettings,
         onNotify: _toast,
       ),

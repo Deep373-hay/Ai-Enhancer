@@ -623,6 +623,8 @@ class AppSettings {
   final double glowSpeed;
   final bool showFps;
   final bool devExpanded;
+  final String enhancerEngine; // 'ai' or 'fast_gpu'
+  final int aiTileSize; // 128, 160, or 192
 
   const AppSettings({
     this.aiMode = AiMode.argon,
@@ -635,6 +637,8 @@ class AppSettings {
     this.glowSpeed = 1.0,
     this.showFps = false,
     this.devExpanded = true,
+    this.enhancerEngine = 'ai',
+    this.aiTileSize = 160,
   });
 
   AppSettings copyWith({
@@ -648,6 +652,8 @@ class AppSettings {
     double? glowSpeed,
     bool? showFps,
     bool? devExpanded,
+    String? enhancerEngine,
+    int? aiTileSize,
   }) {
     return AppSettings(
       aiMode: aiMode ?? this.aiMode,
@@ -660,6 +666,8 @@ class AppSettings {
       glowSpeed: (glowSpeed ?? this.glowSpeed).clamp(0.0, 2.5),
       showFps: showFps ?? this.showFps,
       devExpanded: devExpanded ?? this.devExpanded,
+      enhancerEngine: enhancerEngine ?? this.enhancerEngine,
+      aiTileSize: (aiTileSize ?? this.aiTileSize).clamp(128, 192),
     );
   }
 
@@ -674,6 +682,8 @@ class AppSettings {
         'glowSpeed': glowSpeed,
         'showFps': showFps,
         'devExpanded': devExpanded,
+        'enhancerEngine': enhancerEngine,
+        'aiTileSize': aiTileSize,
       };
 
   factory AppSettings.fromPrefs(Map<dynamic, dynamic> map) {
@@ -688,8 +698,70 @@ class AppSettings {
       glowSpeed: (map['glowSpeed'] as num?)?.toDouble() ?? 1.0,
       showFps: map['showFps'] as bool? ?? false,
       devExpanded: map['devExpanded'] as bool? ?? true,
+      enhancerEngine: map['enhancerEngine'] as String? ?? 'ai',
+      aiTileSize: ((map['aiTileSize'] as num?)?.toInt() ?? 160).clamp(128, 192),
     );
   }
+}
+
+class AiModelStatus {
+  final bool ready;
+  final String path;
+  final int sizeBytes;
+  final String modelName;
+
+  const AiModelStatus({
+    this.ready = false,
+    this.path = '',
+    this.sizeBytes = 0,
+    this.modelName = 'realesr-general-x4v3.onnx',
+  });
+
+  factory AiModelStatus.fromMap(Map<dynamic, dynamic> map) => AiModelStatus(
+        ready: map['ready'] as bool? ?? false,
+        path: map['path'] as String? ?? '',
+        sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+        modelName: map['modelName'] as String? ?? 'realesr-general-x4v3.onnx',
+      );
+
+  String get sizeLabel =>
+      sizeBytes > 0 ? '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB' : '4.65 MB';
+}
+
+class UpdateInfo {
+  final bool hasUpdate;
+  final String currentVersion;
+  final int currentVersionCode;
+  final String latestVersion;
+  final int latestVersionCode;
+  final String releaseNotes;
+  final String apkUrl;
+  final String downloadUrl;
+  final String? error;
+
+  const UpdateInfo({
+    this.hasUpdate = false,
+    this.currentVersion = '1.1.0',
+    this.currentVersionCode = 2,
+    this.latestVersion = '1.1.0',
+    this.latestVersionCode = 2,
+    this.releaseNotes = '',
+    this.apkUrl = '',
+    this.downloadUrl = '',
+    this.error,
+  });
+
+  factory UpdateInfo.fromMap(Map<dynamic, dynamic> map) => UpdateInfo(
+        hasUpdate: map['hasUpdate'] as bool? ?? false,
+        currentVersion: map['currentVersion'] as String? ?? '1.1.0',
+        currentVersionCode: (map['currentVersionCode'] as num?)?.toInt() ?? 2,
+        latestVersion: map['latestVersion'] as String? ?? '1.1.0',
+        latestVersionCode: (map['latestVersionCode'] as num?)?.toInt() ?? 2,
+        releaseNotes: map['releaseNotes'] as String? ?? '',
+        apkUrl: map['apkUrl'] as String? ?? '',
+        downloadUrl: map['downloadUrl'] as String? ?? '',
+        error: map['error'] as String?,
+      );
 }
 
 class ExportResult {

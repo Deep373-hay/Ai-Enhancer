@@ -47,15 +47,20 @@ object PhotoEditEngine {
         context: Context,
         inputPath: String,
         params: Map<String, Any?>,
+        cancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null,
         onProgress: (Double, String) -> Unit
     ): PhotoResult {
         val startMs = System.currentTimeMillis()
         val aiMode = (params["aiMode"] as? String ?: "argon").lowercase()
         val resPreset = (params["resolution"] as? String ?: "8k").lowercase()
+        val engineChoice = (params["enhancerEngine"] as? String ?: "ai").lowercase()
+        val tileSize = ((params["aiTileSize"] as? Number)?.toInt() ?: 160).coerceIn(128, 192)
 
-        onProgress(0.05, "Decoding source frame...")
+        onProgress(0.04, "Decoding source frame...")
         var src = decodeWithExif(inputPath)
             ?: throw IllegalStateException("Could not decode image file")
+
+        if (cancelFlag?.get() == true) throw InterruptedException("Enhancement cancelled")
 
         // Apply rotation & flips before aspect crop
         val rotation = ((params["rotation"] as? Number)?.toInt() ?: 0) % 360
@@ -83,6 +88,50 @@ object PhotoEditEngine {
             else -> max(src.width, src.height)
         }
         val (dstW, dstH) = computeTargetDims(src.width, src.height, targetLongEdge)
+
+        // Real AI 4x Super-Resolution (ONNX Real-ESRGAN tiled CPU) OR Fast 2-Pass GPU Shader
+        val usedAi = engineChoice == "ai" && OnnxRealEsrganEngine.isModelReady(context)
+        if (usedAi) {
+            val aiCap = when (aiMode) {
+                "helium" -> min(targetLongEdge, 4096)
+                "argon" -> min(targetLongEdge, 3200)
+                else -> min(targetLongEdge, 2560)
+            }
+            onProgress(0.08, "Running Real-ESRGAN 4× AI (${tileSize}px tiles)...")
+            val aiBmp = OnnxRealEsrganEngine.upscaleBitmap4x(
+                context = context,
+                input = src,
+                tileSizeRequested = tileSize,
+                tileOverlap = 8,
+                maxOutputLongEdge = aiCap,
+                cancelFlag = cancelFlag
+            ) { p, msg ->
+                onProgress(0.08 + p * 0.34, msg)
+            }
+            if (aiBmp !== src) src.recycle()
+            src = aiBmp
+        } else {
+            val gpuLong = min(targetLongEdge, 3072)
+            val (gpuW, gpuH) = computeTargetDims(src.width, src.height, gpuLong)
+            if (max(gpuW, gpuH) > max(src.width, src.height) || gpuLong >= 1280) {
+                onProgress(0.12, "Running 2-pass GPU super-resolution shader...")
+                val sharpIn = (((params["sharpness"] as? Number)?.toFloat() ?: 40f) / 100f).coerceIn(0.2f, 1.0f)
+                val deblockIn = (((params["denoise"] as? Number)?.toFloat() ?: 30f) / 100f).coerceIn(0.15f, 0.85f)
+                val lineIn = when (aiMode) {
+                    "helium" -> 0.56f
+                    "argon" -> 0.42f
+                    else -> 0.30f
+                }
+                val gpuBmp = GpuSuperResShader.upscaleBitmap(src, gpuW, gpuH, sharpIn, deblockIn, lineIn)
+                if (gpuBmp !== src) src.recycle()
+                src = gpuBmp
+            }
+        }
+
+        if (cancelFlag?.get() == true) {
+            src.recycle()
+            throw InterruptedException("Enhancement cancelled")
+        }
 
         // Read color grading & enhancement sliders (-100..100 or 0..100 normalized)
         val exposure = ((params["exposure"] as? Number)?.toFloat() ?: 0f) / 100f
@@ -116,40 +165,38 @@ object PhotoEditEngine {
         src.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
         src.recycle()
 
-        // Step 1: Source-space edge-preserving denoise + detail enhancement
-        // Doing filtering at source resolution is blazing fast, cache-friendly, and
-        // naturally prevents amplifying compression artifacts at 8K/16K!
-        onProgress(0.18, "Running ${aiMode.uppercase()} neural-style polish...")
         val modeBoost = when (aiMode) {
-            "helium" -> 1.25f
+            "helium" -> 1.15f
             "argon" -> 1.0f
             else -> 0.8f
         }
 
-        val effectiveDenoise = (denoise * modeBoost).coerceIn(0f, 1f)
-        if (effectiveDenoise > 0.04f) {
-            applyEdgeAwareDenoise(srcPixels, srcW, srcH, effectiveDenoise, passes = if (aiMode == "helium") 2 else 1)
+        // Skip heavy CPU denoise if Real-ESRGAN already reconstructed clean edges
+        if (!usedAi) {
+            val effectiveDenoise = (denoise * modeBoost).coerceIn(0f, 0.85f)
+            if (effectiveDenoise > 0.08f && srcW * srcH <= 4_500_000) {
+                onProgress(0.42, "Refining micro-edges & denoising...")
+                applyEdgeAwareDenoise(srcPixels, srcW, srcH, effectiveDenoise, passes = 1)
+            }
         }
 
-        val effectiveClarity = (clarity * modeBoost).coerceIn(-0.5f, 1.2f)
-        if (abs(effectiveClarity) > 0.03f) {
-            applyLocalClarity(srcPixels, srcW, srcH, effectiveClarity * 0.65f)
+        val effectiveClarity = (clarity * modeBoost).coerceIn(-0.5f, 1.0f)
+        if (abs(effectiveClarity) > 0.05f && srcW * srcH <= 9_000_000) {
+            applyLocalClarity(srcPixels, srcW, srcH, effectiveClarity * (if (usedAi) 0.35f else 0.55f))
         }
 
-        val effectiveSharp = (sharpness * modeBoost).coerceIn(0f, 1.5f)
-        if (effectiveSharp > 0.02f) {
-            applyUnsharpMask(srcPixels, srcW, srcH, amount = effectiveSharp * 1.15f)
+        val effectiveSharp = (sharpness * modeBoost).coerceIn(0f, 1.2f)
+        if (effectiveSharp > 0.05f && !usedAi && srcW * srcH <= 9_000_000) {
+            applyUnsharpMask(srcPixels, srcW, srcH, amount = effectiveSharp * 0.65f)
         }
 
-        // Step 2: Apply color science & tone curves cleanly on source pixels
-        onProgress(0.32, "Grading color & dynamic range...")
+        onProgress(0.48, "Grading color & dynamic range...")
         applyColorGrading(
             srcPixels, srcW, srcH,
             exposure, brightness, contrast, saturation, vibrance,
             warmth, tint, highlights, shadows, fade, sepia, grayscale, hueShift
         )
 
-        // Step 3: Prepare optional watermark overlay bitmap at reasonable height (scaled cleanly into output strip)
         var wmBitmap: Bitmap? = null
         var wmDstX = 0
         var wmDstY = 0
@@ -167,11 +214,10 @@ object PhotoEditEngine {
         val wmH = wmBitmap?.height ?: 0
         wmBitmap?.recycle()
 
-        // Step 4: Stream 16-row strips with Catmull-Rom (Argon/Helium) or Bilinear (Neon) upscaling
-        // directly into StreamingJpegEncoder -> MediaStore output stream!
         val useCubic = aiMode != "neon"
-        val fileName = "AiEnhancer_${resPreset.uppercase()}_${aiMode.uppercase()}_${System.currentTimeMillis()}.jpg"
-        onProgress(0.42, "Streaming ${dstW}×${dstH} ${resPreset.uppercase()} JPEG...")
+        val tag = if (usedAi) "REALESRGAN" else "GPU2PASS"
+        val fileName = "AiEnhancer_${resPreset.uppercase()}_${tag}_${System.currentTimeMillis()}.jpg"
+        onProgress(0.52, "Streaming ${dstW}×${dstH} ${resPreset.uppercase()} JPEG...")
 
         val (savedUri, fileSize) = writeToMediaStore(context, fileName, "image/jpeg") { out ->
             val encoder = StreamingJpegEncoder(out, dstW, dstH, jpegQuality)
@@ -195,6 +241,7 @@ object PhotoEditEngine {
 
             var y = 0
             while (y < dstH) {
+                if (cancelFlag?.get() == true) throw InterruptedException("Enhancement cancelled")
                 val validRows = min(16, dstH - y)
                 for (r in 0 until validRows) {
                     val outY = y + r

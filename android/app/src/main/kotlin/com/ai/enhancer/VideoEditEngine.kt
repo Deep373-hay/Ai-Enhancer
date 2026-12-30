@@ -22,17 +22,22 @@ import android.view.Surface
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Hardware-accelerated Android video editing engine using MediaExtractor +
- * MediaCodec + OpenGL ES 2.0 fragment shader + MediaMuxer.
- * Supports trim, mute, speed (0.25x..3.0x), rotation, flip, color grading,
- * sharpness, vignette, sepia, grayscale, fade, and safe device-max resolution scaling.
+ * Upgraded video editing & super-resolution engine:
+ * - Queries MediaCodecList(ALL_CODECS): hardware encoder first, software fallback
+ *   (c2.android.hevc.encoder, c2.android.avc.encoder, OMX.google.*) for true 2K/4K output.
+ * - BT.709 limited-range color tags (STANDARD_BT709, RANGE_LIMITED, TRANSFER_SDR_VIDEO)
+ *   and BT.709 shader luminance so videos never look washed-out.
+ * - Portrait videos encoded using landscape dimensions + -90f shader rotation
+ *   + MediaMuxer.setOrientationHint(90) so output never squashes or tilts sideways.
+ * - 2-Pass GPU Super-Resolution Shader (Catmull-Rom de-blocking FBO -> Anime4K Sobel + CAS).
+ * - Saves directly to Movies/AiEnhancer/.
  */
 object VideoEditEngine {
 
@@ -48,11 +53,78 @@ object VideoEditEngine {
         val note: String
     )
 
+    data class SelectedEncoder(
+        val codecName: String,
+        val mimeType: String,
+        val isSoftware: Boolean,
+        val maxW: Int,
+        val maxH: Int
+    )
+
+    private fun isSoftwareCodecName(name: String): Boolean {
+        val n = name.lowercase()
+        return n.startsWith("c2.android.") || n.startsWith("omx.google.") || n.contains(".sw.")
+    }
+
+    /**
+     * Picks best encoder from ALL_CODECS: hardware first when capable of target dims,
+     * falling back to software HEVC/AVC encoders for true 2K/4K export.
+     */
+    fun selectBestEncoder(targetW: Int, targetH: Int): SelectedEncoder? {
+        val encW = max(targetW, targetH)
+        val encH = min(targetW, targetH)
+        val hwMatches = ArrayList<SelectedEncoder>()
+        val swMatches = ArrayList<SelectedEncoder>()
+        var biggestAny: SelectedEncoder? = null
+
+        try {
+            val list = MediaCodecList(MediaCodecList.ALL_CODECS)
+            for (info in list.codecInfos) {
+                if (!info.isEncoder) continue
+                val sw = isSoftwareCodecName(info.name)
+                for (type in info.supportedTypes) {
+                    val isAvc = type.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true)
+                    val isHevc = type.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true)
+                    if (!isAvc && !isHevc) continue
+                    val caps = try {
+                        info.getCapabilitiesForType(type).videoCapabilities
+                    } catch (_: Exception) { null } ?: continue
+                    val maxW = caps.supportedWidths.upper
+                    val maxH = caps.supportedHeights.upper
+                    val candidate = SelectedEncoder(info.name, type, sw, maxW, maxH)
+                    if (biggestAny == null || maxW.toLong() * maxH > biggestAny.maxW.toLong() * biggestAny.maxH) {
+                        biggestAny = candidate
+                    }
+                    val supportsSize = try {
+                        caps.isSizeSupported(encW, encH) || (encW <= maxW && encH <= maxH)
+                    } catch (_: Exception) { encW <= maxW && encH <= maxH }
+                    if (supportsSize) {
+                        if (sw) swMatches.add(candidate) else hwMatches.add(candidate)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Prefer hardware AVC (most compatible) -> hardware HEVC
+        hwMatches.firstOrNull { it.mimeType.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) }?.let { return it }
+        hwMatches.firstOrNull { it.mimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true) }?.let { return it }
+
+        // Fallback to software encoders explicitly prioritized for 2K/4K export
+        val swPriority = listOf("c2.android.hevc.encoder", "c2.android.avc.encoder")
+        for (preferred in swPriority) {
+            swMatches.firstOrNull { it.codecName.equals(preferred, true) }?.let { return it }
+        }
+        swMatches.firstOrNull { it.codecName.startsWith("OMX.google.", true) }?.let { return it }
+        swMatches.firstOrNull()?.let { return it }
+
+        return biggestAny
+    }
+
     fun queryMaxEncoderSize(): Pair<Int, Int> {
         var maxW = 1920
         var maxH = 1080
         try {
-            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            val list = MediaCodecList(MediaCodecList.ALL_CODECS)
             for (info in list.codecInfos) {
                 if (!info.isEncoder) continue
                 for (type in info.supportedTypes) {
@@ -62,15 +134,14 @@ object VideoEditEngine {
                         val caps = info.getCapabilitiesForType(type).videoCapabilities ?: continue
                         val w = caps.supportedWidths.upper
                         val h = caps.supportedHeights.upper
-                        if (w * h > maxW * maxH) {
+                        if (w.toLong() * h > maxW.toLong() * maxH) {
                             maxW = w
                             maxH = h
                         }
                     }
                 }
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
         return maxW to maxH
     }
 
@@ -101,6 +172,7 @@ object VideoEditEngine {
         context: Context,
         inputPath: String,
         params: Map<String, Any?>,
+        cancelFlag: AtomicBoolean? = null,
         onProgress: (Double, String) -> Unit
     ): VideoResult {
         val startWall = System.currentTimeMillis()
@@ -120,89 +192,81 @@ object VideoEditEngine {
         val durationMs = (info["durationMs"] as Long).coerceAtLeast(1L)
         val trimEndMs = if (trimEndMsRaw in (trimStartMs + 200)..durationMs) trimEndMsRaw else durationMs
 
-        val (encMaxW, encMaxH) = queryMaxEncoderSize()
         val requestedLong = when (resPreset) {
             "2k" -> 2560
             "4k" -> 3840
             "8k" -> 7680
-            "16k" -> 7680 // Video hardware codecs max at 8K on mobile GPUs
+            "16k" -> 7680
             else -> max(srcW, srcH)
         }
         val effectiveSwap = extraRot == 90 || extraRot == 270
         val baseW = if (effectiveSwap) srcH else srcW
         val baseH = if (effectiveSwap) srcW else srcH
-        var scale = requestedLong.toDouble() / max(baseW, baseH).toDouble()
-        var outW = even((baseW * scale).toInt().coerceAtLeast(128))
-        var outH = even((baseH * scale).toInt().coerceAtLeast(128))
+        val scale = requestedLong.toDouble() / max(baseW, baseH).toDouble()
+        var displayW = even((baseW * scale).toInt().coerceAtLeast(128))
+        var displayH = even((baseH * scale).toInt().coerceAtLeast(128))
 
-        // Cap safely to hardware encoder capability so export never fails
+        val selected = selectBestEncoder(displayW, displayH)
+        val maxSide = selected?.let { max(it.maxW, it.maxH) } ?: 1920
         var note = ""
-        val maxSide = max(encMaxW, encMaxH)
-        if (max(outW, outH) > maxSide) {
-            val s = maxSide.toDouble() / max(outW, outH).toDouble()
-            outW = even((outW * s).toInt().coerceAtLeast(128))
-            outH = even((outH * s).toInt().coerceAtLeast(128))
-            note = "Capped to device hardware encoder max (${outW}×${outH})"
+        if (max(displayW, displayH) > maxSide) {
+            val s = maxSide.toDouble() / max(displayW, displayH).toDouble()
+            displayW = even((displayW * s).toInt().coerceAtLeast(128))
+            displayH = even((displayH * s).toInt().coerceAtLeast(128))
+            note = "Capped to encoder max (${displayW}×${displayH})"
+        } else if (selected?.isSoftware == true) {
+            note = "Software ${selected.codecName} enabled for ${displayW}×${displayH}"
         } else if (resPreset == "16k") {
-            note = "Mobile video encoders cap at 8K/4K; exported at ${outW}×${outH}"
+            note = "Mobile video encoders cap at 8K/4K; exported at ${displayW}×${displayH}"
         }
 
+        // Portrait orientation fix: encode at landscape dimensions + -90f frame rotation + orientationHint(90)
+        val isPortrait = displayH > displayW
+        val encW = if (isPortrait) displayH else displayW
+        val encH = if (isPortrait) displayW else displayH
+        val orientationHint = if (isPortrait) 90 else 0
+        val shaderRotation = if (isPortrait) (extraRot - 90f) else extraRot.toFloat()
+
         val tempOut = File(context.cacheDir, "ai_enhancer_vid_${System.currentTimeMillis()}.mp4")
-        onProgress(0.08, "Preparing ${aiMode.uppercase()} hardware video pipeline...")
+        onProgress(0.06, "Preparing 2-pass GPU BT.709 video pipeline...")
 
-        val needsShader = abs(((params["exposure"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["brightness"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["contrast"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["saturation"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["vibrance"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["warmth"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["tint"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["vignette"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["fade"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["sepia"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            abs(((params["sharpness"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
-            (params["grayscale"] as? Boolean ?: false) ||
-            flipH || extraRot != 0 || abs(speed - 1.0) > 0.02 || outW != srcW || outH != srcH
-
+        val needsShader = true // Always run 2-pass GPU super-res + BT.709 color lock for true quality upgrade
         var finalNote = note
         try {
-            if (!needsShader) {
-                onProgress(0.25, "Fast lossless remux & trim...")
-                remuxVideoFast(inputPath, tempOut.absolutePath, trimStartMs, trimEndMs, mute)
-                if (finalNote.isEmpty()) finalNote = "Lossless fast stream export"
-            } else {
-                transcodeWithShader(
-                    inputPath, tempOut.absolutePath,
-                    outW, outH, srcRot, extraRot, flipH,
-                    trimStartMs, trimEndMs, speed, mute, params, aiMode, onProgress
-                )
-            }
+            transcodeWithTwoPassGpu(
+                inputPath, tempOut.absolutePath,
+                srcW, srcH, encW, encH, srcRot, shaderRotation, orientationHint, flipH,
+                trimStartMs, trimEndMs, speed, mute, params, aiMode, selected, cancelFlag, onProgress
+            )
+        } catch (e: InterruptedException) {
+            try { if (tempOut.exists()) tempOut.delete() } catch (_: Exception) {}
+            throw e
         } catch (e: Exception) {
             // Safe fallback: fast trim/mute remux so user never hits a dead end
             try {
                 if (tempOut.exists()) tempOut.delete()
                 onProgress(0.55, "Switching to safe fast-remux mode...")
-                remuxVideoFast(inputPath, tempOut.absolutePath, trimStartMs, trimEndMs, mute)
-                finalNote = "Safe remux applied (GPU shader fallback: ${e.message ?: "codec quirk"})"
+                remuxVideoFast(inputPath, tempOut.absolutePath, trimStartMs, trimEndMs, mute, cancelFlag)
+                finalNote = "Safe remux applied (codec fallback: ${e.message ?: "unsupported profile"})"
             } catch (e2: Exception) {
                 throw IllegalStateException("Video export failed: ${e2.message}", e2)
             }
         }
 
         val fileName = "AiEnhancer_VID_${aiMode.uppercase()}_${System.currentTimeMillis()}.mp4"
-        onProgress(0.94, "Saving MP4 to Gallery...")
+        onProgress(0.94, "Saving MP4 to Movies/AiEnhancer...")
         val (savedUri, fileSize) = PhotoEditEngine.writeToMediaStore(context, fileName, "video/mp4") { out ->
             FileInputStream(tempOut).use { inp -> inp.copyTo(out, 65536) }
         }
         try { tempOut.delete() } catch (_: Exception) {}
 
         val outDur = ((trimEndMs - trimStartMs) / speed).toLong().coerceAtLeast(1L)
-        onProgress(1.0, "Saved ${outW}×${outH} video to Gallery!")
+        onProgress(1.0, "Saved ${displayW}×${displayH} video to Gallery!")
         return VideoResult(
             savedUri = savedUri,
             fileName = fileName,
-            width = outW,
-            height = outH,
+            width = displayW,
+            height = displayH,
             durationMs = outDur,
             fileSizeBytes = fileSize,
             mode = aiMode,
@@ -218,7 +282,8 @@ object VideoEditEngine {
         outputPath: String,
         trimStartMs: Long,
         trimEndMs: Long,
-        mute: Boolean
+        mute: Boolean,
+        cancelFlag: AtomicBoolean?
     ) {
         val extractor = MediaExtractor()
         val muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -245,6 +310,7 @@ object VideoEditEngine {
             val buf = ByteBuffer.allocate(maxBuf)
             val info = MediaCodec.BufferInfo()
             while (true) {
+                if (cancelFlag?.get() == true) throw InterruptedException("Video export cancelled")
                 val idx = extractor.sampleTrackIndex
                 if (idx < 0) break
                 val timeUs = extractor.sampleTime
@@ -267,13 +333,16 @@ object VideoEditEngine {
         }
     }
 
-    private fun transcodeWithShader(
+    private fun transcodeWithTwoPassGpu(
         inputPath: String,
         outputPath: String,
-        outW: Int,
-        outH: Int,
+        srcW: Int,
+        srcH: Int,
+        encW: Int,
+        encH: Int,
         srcRot: Int,
-        extraRot: Int,
+        shaderRotation: Float,
+        orientationHint: Int,
         flipH: Boolean,
         trimStartMs: Long,
         trimEndMs: Long,
@@ -281,6 +350,8 @@ object VideoEditEngine {
         mute: Boolean,
         params: Map<String, Any?>,
         aiMode: String,
+        selected: SelectedEncoder?,
+        cancelFlag: AtomicBoolean?,
         onProgress: (Double, String) -> Unit
     ) {
         val extractor = MediaExtractor()
@@ -309,33 +380,51 @@ object VideoEditEngine {
         val fps = if (videoFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
             videoFormat.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60)
         } else 30
-        val bitrate = (outW.toLong() * outH.toLong() * fps * when (aiMode) {
+        val bitrate = (encW.toLong() * encH.toLong() * fps * when (aiMode) {
             "helium" -> 0.14
             "argon" -> 0.10
             else -> 0.08
-        }).toInt().coerceIn(2_000_000, 60_000_000)
+        }).toInt().coerceIn(2_500_000, 65_000_000)
 
-        val encFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+        val encMime = selected?.mimeType ?: MediaFormat.MIMETYPE_VIDEO_AVC
+        val encFmt = MediaFormat.createVideoFormat(encMime, encW, encH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // BT.709 limited-range SDR tags prevent washed-out colors in players
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         }
 
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val encoder = if (selected != null) {
+            try {
+                MediaCodec.createByCodecName(selected.codecName)
+            } catch (_: Exception) {
+                MediaCodec.createEncoderByType(encMime)
+            }
+        } else {
+            MediaCodec.createEncoderByType(encMime)
+        }
+
         encoder.configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val inputSurface = encoder.createInputSurface()
         encoder.start()
 
-        val egl = EglVideoRenderer(inputSurface, outW, outH, params, flipH, extraRot)
+        val egl = TwoPassGpuVideoRenderer(
+            inputSurface, srcW, srcH, encW, encH, params, aiMode, flipH, shaderRotation
+        )
         val decoderSurface = Surface(egl.surfaceTexture)
         val decoder = MediaCodec.createDecoderByType(vMime)
-        // Clear rotation metadata so decoder gives raw frames; we rotate cleanly in shader
         videoFormat.setInteger(MediaFormat.KEY_ROTATION, srcRot)
         decoder.configure(videoFormat, decoderSurface, null, 0)
         decoder.start()
 
         val muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        if (orientationHint != 0) {
+            muxer.setOrientationHint(orientationHint)
+        }
         var muxerStarted = false
         var muxVideoTrack = -1
         var muxAudioTrack = -1
@@ -354,6 +443,8 @@ object VideoEditEngine {
 
         try {
             while (!outputDone) {
+                if (cancelFlag?.get() == true) throw InterruptedException("Video export cancelled")
+
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
@@ -411,7 +502,10 @@ object VideoEditEngine {
                         val scaledUs = (relUs / speed).toLong()
                         egl.drawFrame(scaledUs * 1000L)
                         val frac = (relUs.toDouble() / spanUs.toDouble()).coerceIn(0.0, 1.0)
-                        onProgress(0.12 + frac * 0.76, "Rendering video frame ${(frac * 100).toInt()}%...")
+                        onProgress(
+                            0.10 + frac * 0.80,
+                            "Enhancing video ${(frac * 100).toInt()}% (${if (selected?.isSoftware == true) "SW" else "HW"} BT.709)..."
+                        )
                     }
                     if (eos) {
                         encoder.signalEndOfInputStream()
@@ -419,7 +513,6 @@ object VideoEditEngine {
                 }
             }
 
-            // Copy original audio track when speed == 1.0 and not muted
             if (keepAudio && muxerStarted && muxAudioTrack >= 0) {
                 val aExt = MediaExtractor()
                 try {
@@ -429,6 +522,7 @@ object VideoEditEngine {
                     val aBuf = ByteBuffer.allocate(512 * 1024)
                     val aInfo = MediaCodec.BufferInfo()
                     while (true) {
+                        if (cancelFlag?.get() == true) break
                         val t = aExt.sampleTime
                         if (t < 0 || (endUs > startUs && t > endUs)) break
                         val sz = aExt.readSampleData(aBuf, 0)
@@ -461,25 +555,31 @@ object VideoEditEngine {
     }
 
     /**
-     * Minimal EGL14 + GLES20 SurfaceTexture -> Surface shader renderer with real-time
-     * color grading (exposure, brightness, contrast, saturation, warmth, tint, fade,
-     * sepia, grayscale, vignette, flip, rotation).
+     * Two-pass EGL14 + GLES20 FBO renderer:
+     * Pass 1: 16-tap Catmull-Rom bicubic + edge-preserving de-blocking -> FBO
+     * Pass 2: Anime4K-style Sobel edge reconstruction + luma-only CAS + BT.709 color grading -> Surface
      */
-    private class EglVideoRenderer(
+    private class TwoPassGpuVideoRenderer(
         outputSurface: Surface,
+        private val srcW: Int,
+        private val srcH: Int,
         private val width: Int,
         private val height: Int,
         params: Map<String, Any?>,
+        aiMode: String,
         flipH: Boolean,
-        extraRot: Int
+        shaderRotationDeg: Float
     ) : SurfaceTexture.OnFrameAvailableListener {
 
         private val eglDisplay: EGLDisplay
         private val eglContext: EGLContext
         private val eglSurface: EGLSurface
         val surfaceTexture: SurfaceTexture
-        private val textureId: Int
-        private val program: Int
+        private val oesTexId: Int
+        private val fboTexId: Int
+        private val fboId: Int
+        private val prog1: Int
+        private val prog2: Int
         private val stMatrix = FloatArray(16)
         private val mvpMatrix = FloatArray(16)
         private val frameSync = Object()
@@ -498,6 +598,13 @@ object VideoEditEngine {
         private val uFade = ((params["fade"] as? Number)?.toFloat() ?: 0f) / 100f
         private val uSepia = ((params["sepia"] as? Number)?.toFloat() ?: 0f) / 100f
         private val uGray = if (params["grayscale"] as? Boolean == true) 1f else 0f
+        private val uSharp = (((params["sharpness"] as? Number)?.toFloat() ?: 38f) / 100f).coerceIn(0.15f, 1.15f)
+        private val uDeblock = (((params["denoise"] as? Number)?.toFloat() ?: 28f) / 100f).coerceIn(0.1f, 0.9f)
+        private val uLine = when (aiMode) {
+            "helium" -> 0.58f
+            "argon" -> 0.44f
+            else -> 0.30f
+        }
 
         init {
             eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -519,32 +626,58 @@ object VideoEditEngine {
 
             val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
             eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-            val surfAttribs = intArrayOf(EGL14.EGL_NONE)
-            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], outputSurface, surfAttribs, 0)
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], outputSurface, intArrayOf(EGL14.EGL_NONE), 0)
             EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
 
-            val tex = IntArray(1)
-            GLES20.glGenTextures(1, tex, 0)
-            textureId = tex[0]
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+            val tex = IntArray(2)
+            GLES20.glGenTextures(2, tex, 0)
+            oesTexId = tex[0]
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-            surfaceTexture = SurfaceTexture(textureId)
+            // Intermediate FBO texture matching encoder surface size
+            fboTexId = tex[1]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTexId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+            )
+
+            val fbos = IntArray(1)
+            GLES20.glGenFramebuffers(1, fbos, 0)
+            fboId = fbos[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, fboTexId, 0
+            )
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+
+            surfaceTexture = SurfaceTexture(oesTexId)
             surfaceTexture.setOnFrameAvailableListener(this)
 
             Matrix.setIdentityM(mvpMatrix, 0)
-            if (extraRot != 0) Matrix.rotateM(mvpMatrix, 0, -extraRot.toFloat(), 0f, 0f, 1f)
+            if (abs(shaderRotationDeg) > 0.1f) Matrix.rotateM(mvpMatrix, 0, shaderRotationDeg, 0f, 0f, 1f)
             if (flipH) Matrix.scaleM(mvpMatrix, 0, -1f, 1f, 1f)
 
-            val quad = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
-            val uvs = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
-            quadBuf = ByteBuffer.allocateDirect(quad.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(quad); position(0) }
-            uvBuf = ByteBuffer.allocateDirect(uvs.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(uvs); position(0) }
+            quadBuf = GpuSuperResShader.makeFloatBuffer(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+            uvBuf = GpuSuperResShader.makeFloatBuffer(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
 
-            program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+            prog1 = GpuSuperResShader.buildProgram(
+                GpuSuperResShader.VERTEX_OES_MVP,
+                GpuSuperResShader.PASS1_CATMULL_DEBLOCK_OES
+            )
+            prog2 = GpuSuperResShader.buildProgram(
+                GpuSuperResShader.VERTEX_PASSTHROUGH,
+                GpuSuperResShader.PASS2_ANIME4K_CAS_GRADE_2D
+            )
         }
 
         override fun onFrameAvailable(st: SurfaceTexture?) {
@@ -556,7 +689,7 @@ object VideoEditEngine {
 
         fun drawFrame(presentationTimeNs: Long) {
             synchronized(frameSync) {
-                val deadline = System.currentTimeMillis() + 2500
+                val deadline = System.currentTimeMillis() + 3000
                 while (!frameAvailable) {
                     val left = deadline - System.currentTimeMillis()
                     if (left <= 0) break
@@ -567,30 +700,50 @@ object VideoEditEngine {
             surfaceTexture.updateTexImage()
             surfaceTexture.getTransformMatrix(stMatrix)
 
+            // PASS 1: 16-tap Catmull-Rom + edge-preserving de-blocking -> FBO
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
             GLES20.glViewport(0, 0, width, height)
-            GLES20.glUseProgram(program)
+            GLES20.glUseProgram(prog1)
+            val aPos1 = GLES20.glGetAttribLocation(prog1, "aPosition")
+            val aTex1 = GLES20.glGetAttribLocation(prog1, "aTextureCoord")
+            GLES20.glEnableVertexAttribArray(aPos1)
+            GLES20.glVertexAttribPointer(aPos1, 2, GLES20.GL_FLOAT, false, 0, quadBuf)
+            GLES20.glEnableVertexAttribArray(aTex1)
+            GLES20.glVertexAttribPointer(aTex1, 2, GLES20.GL_FLOAT, false, 0, uvBuf)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog1, "uMVPMatrix"), 1, false, mvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog1, "uSTMatrix"), 1, false, stMatrix, 0)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(prog1, "uSrcSize"), srcW.toFloat(), srcH.toFloat())
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog1, "uDeblock"), uDeblock)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            val aPos = GLES20.glGetAttribLocation(program, "aPosition")
-            val aTex = GLES20.glGetAttribLocation(program, "aTextureCoord")
-            GLES20.glEnableVertexAttribArray(aPos)
-            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quadBuf)
-            GLES20.glEnableVertexAttribArray(aTex)
-            GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 0, uvBuf)
-
-            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMVPMatrix"), 1, false, mvpMatrix, 0)
-            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSTMatrix"), 1, false, stMatrix, 0)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uExposure"), uExposure)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uBrightness"), uBrightness)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uContrast"), uContrast)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSaturation"), uSaturation)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uWarmth"), uWarmth)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uTint"), uTint)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uVignette"), uVignette)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uFade"), uFade)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSepia"), uSepia)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uGray"), uGray)
+            // PASS 2: Anime4K gradient line reconstruction + luma-only CAS + BT.709 color grade -> Encoder
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glUseProgram(prog2)
+            val aPos2 = GLES20.glGetAttribLocation(prog2, "aPosition")
+            val aTex2 = GLES20.glGetAttribLocation(prog2, "aTextureCoord")
+            GLES20.glEnableVertexAttribArray(aPos2)
+            GLES20.glVertexAttribPointer(aPos2, 2, GLES20.GL_FLOAT, false, 0, quadBuf)
+            GLES20.glEnableVertexAttribArray(aTex2)
+            GLES20.glVertexAttribPointer(aTex2, 2, GLES20.GL_FLOAT, false, 0, uvBuf)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTexId)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(prog2, "uTex"), 0)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(prog2, "uTexel"), 1f / width.toFloat(), 1f / height.toFloat())
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uSharp"), uSharp)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uLine"), uLine)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uExposure"), uExposure)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uBrightness"), uBrightness)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uContrast"), uContrast)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uSaturation"), uSaturation)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uWarmth"), uWarmth)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uTint"), uTint)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uVignette"), uVignette)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uFade"), uFade)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uSepia"), uSepia)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog2, "uGray"), uGray)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentationTimeNs)
@@ -599,90 +752,14 @@ object VideoEditEngine {
 
         fun release() {
             try { surfaceTexture.release() } catch (_: Exception) {}
-            try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
+            try { GLES20.glDeleteProgram(prog1) } catch (_: Exception) {}
+            try { GLES20.glDeleteProgram(prog2) } catch (_: Exception) {}
+            try { GLES20.glDeleteFramebuffers(1, intArrayOf(fboId), 0) } catch (_: Exception) {}
+            try { GLES20.glDeleteTextures(2, intArrayOf(oesTexId, fboTexId), 0) } catch (_: Exception) {}
             try { EGL14.eglDestroySurface(eglDisplay, eglSurface) } catch (_: Exception) {}
             try { EGL14.eglDestroyContext(eglDisplay, eglContext) } catch (_: Exception) {}
             try { EGL14.eglReleaseThread() } catch (_: Exception) {}
             try { EGL14.eglTerminate(eglDisplay) } catch (_: Exception) {}
-        }
-
-        private fun buildProgram(vs: String, fs: String): Int {
-            val v = compileShader(GLES20.GL_VERTEX_SHADER, vs)
-            val f = compileShader(GLES20.GL_FRAGMENT_SHADER, fs)
-            val p = GLES20.glCreateProgram()
-            GLES20.glAttachShader(p, v)
-            GLES20.glAttachShader(p, f)
-            GLES20.glLinkProgram(p)
-            return p
-        }
-
-        private fun compileShader(type: Int, src: String): Int {
-            val s = GLES20.glCreateShader(type)
-            GLES20.glShaderSource(s, src)
-            GLES20.glCompileShader(s)
-            return s
-        }
-
-        companion object {
-            private const val VERTEX_SHADER = """
-                uniform mat4 uMVPMatrix;
-                uniform mat4 uSTMatrix;
-                attribute vec4 aPosition;
-                attribute vec4 aTextureCoord;
-                varying vec2 vTexCoord;
-                varying vec2 vRawCoord;
-                void main() {
-                    gl_Position = uMVPMatrix * aPosition;
-                    vTexCoord = (uSTMatrix * aTextureCoord).xy;
-                    vRawCoord = aTextureCoord.xy;
-                }
-            """
-            private const val FRAGMENT_SHADER = """
-                #extension GL_OES_EGL_image_external : require
-                precision mediump float;
-                varying vec2 vTexCoord;
-                varying vec2 vRawCoord;
-                uniform samplerExternalOES sTexture;
-                uniform float uExposure;
-                uniform float uBrightness;
-                uniform float uContrast;
-                uniform float uSaturation;
-                uniform float uWarmth;
-                uniform float uTint;
-                uniform float uVignette;
-                uniform float uFade;
-                uniform float uSepia;
-                uniform float uGray;
-                void main() {
-                    vec4 col = texture2D(sTexture, vTexCoord);
-                    vec3 c = col.rgb * pow(2.0, uExposure * 1.5) + vec3(uBrightness * 0.35);
-                    c.r += uWarmth * 0.16 + uTint * 0.04;
-                    c.g -= uTint * 0.10;
-                    c.b -= uWarmth * 0.16 - uTint * 0.04;
-                    c = (c - 0.5) * (1.0 + uContrast * 0.9) + 0.5;
-                    float lum = dot(c, vec3(0.299, 0.587, 0.114));
-                    float sat = uGray > 0.5 ? 0.0 : (1.0 + uSaturation);
-                    c = mix(vec3(lum), c, sat);
-                    if (uSepia > 0.01) {
-                        vec3 sep = vec3(
-                            dot(c, vec3(0.393, 0.769, 0.189)),
-                            dot(c, vec3(0.349, 0.686, 0.168)),
-                            dot(c, vec3(0.272, 0.534, 0.131))
-                        );
-                        c = mix(c, sep, clamp(uSepia, 0.0, 1.0));
-                    }
-                    if (uFade > 0.01) {
-                        float lift = uFade * 0.18;
-                        c = c * (1.0 - lift) + vec3(lift);
-                    }
-                    if (uVignette > 0.01) {
-                        vec2 d = vRawCoord - 0.5;
-                        float vig = 1.0 - uVignette * 1.2 * dot(d, d);
-                        c *= clamp(vig, 0.2, 1.0);
-                    }
-                    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
-                }
-            """
         }
     }
 }

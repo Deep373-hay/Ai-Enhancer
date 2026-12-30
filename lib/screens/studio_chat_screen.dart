@@ -380,7 +380,7 @@ class _StudioChatScreenState extends State<StudioChatScreen> {
             'Moody dark aesthetic',
             'Portrait soft glow',
             'Vintage Kodak film',
-            'Sada kalo noir',
+            'B&W noir contrast',
             'Crop 9:16 reel',
             'Watermark Deep',
           ];
