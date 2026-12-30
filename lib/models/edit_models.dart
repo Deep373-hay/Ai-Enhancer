@@ -741,10 +741,10 @@ class UpdateInfo {
 
   const UpdateInfo({
     this.hasUpdate = false,
-    this.currentVersion = '1.1.0',
-    this.currentVersionCode = 2,
-    this.latestVersion = '1.1.0',
-    this.latestVersionCode = 2,
+    this.currentVersion = '1.1.1',
+    this.currentVersionCode = 3,
+    this.latestVersion = '1.1.1',
+    this.latestVersionCode = 3,
     this.releaseNotes = '',
     this.apkUrl = '',
     this.downloadUrl = '',
@@ -753,10 +753,10 @@ class UpdateInfo {
 
   factory UpdateInfo.fromMap(Map<dynamic, dynamic> map) => UpdateInfo(
         hasUpdate: map['hasUpdate'] as bool? ?? false,
-        currentVersion: map['currentVersion'] as String? ?? '1.1.0',
-        currentVersionCode: (map['currentVersionCode'] as num?)?.toInt() ?? 2,
-        latestVersion: map['latestVersion'] as String? ?? '1.1.0',
-        latestVersionCode: (map['latestVersionCode'] as num?)?.toInt() ?? 2,
+        currentVersion: map['currentVersion'] as String? ?? '1.1.1',
+        currentVersionCode: (map['currentVersionCode'] as num?)?.toInt() ?? 3,
+        latestVersion: map['latestVersion'] as String? ?? '1.1.1',
+        latestVersionCode: (map['latestVersionCode'] as num?)?.toInt() ?? 3,
         releaseNotes: map['releaseNotes'] as String? ?? '',
         apkUrl: map['apkUrl'] as String? ?? '',
         downloadUrl: map['downloadUrl'] as String? ?? '',
