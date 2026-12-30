@@ -14,6 +14,7 @@
 -keep class io.flutter.view.** { *; }
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
+-dontwarn com.google.android.play.core.**
 
 # Coroutines & Kotlin metadata
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
