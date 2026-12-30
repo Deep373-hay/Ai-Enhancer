@@ -1,4 +1,4 @@
-package com.deep.deeplens.deeplens_ai
+package com.ai.enhancer
 
 import android.content.Context
 import android.graphics.ColorMatrix
@@ -42,7 +42,7 @@ class VideoPreviewPlatformView(
 
     private val container = FrameLayout(context)
     private val textureView = TextureView(context)
-    private val channel = MethodChannel(messenger, "com.deep.deeplens/video_view_$viewId")
+    private val channel = MethodChannel(messenger, "com.ai.enhancer/video_view_$viewId")
     private var mediaPlayer: MediaPlayer? = null
     private var surface: Surface? = null
     private var isPrepared = false

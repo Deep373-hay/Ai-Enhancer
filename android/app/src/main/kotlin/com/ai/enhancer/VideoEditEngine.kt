@@ -1,4 +1,4 @@
-package com.deep.deeplens.deeplens_ai
+package com.ai.enhancer
 
 import android.content.Context
 import android.graphics.SurfaceTexture
@@ -147,7 +147,7 @@ object VideoEditEngine {
             note = "Mobile video encoders cap at 8K/4K; exported at ${outW}×${outH}"
         }
 
-        val tempOut = File(context.cacheDir, "deeplens_vid_${System.currentTimeMillis()}.mp4")
+        val tempOut = File(context.cacheDir, "ai_enhancer_vid_${System.currentTimeMillis()}.mp4")
         onProgress(0.08, "Preparing ${aiMode.uppercase()} hardware video pipeline...")
 
         val needsShader = abs(((params["exposure"] as? Number)?.toFloat() ?: 0f)) > 0.5f ||
@@ -189,7 +189,7 @@ object VideoEditEngine {
             }
         }
 
-        val fileName = "DeepLens_VID_${aiMode.uppercase()}_${System.currentTimeMillis()}.mp4"
+        val fileName = "AiEnhancer_VID_${aiMode.uppercase()}_${System.currentTimeMillis()}.mp4"
         onProgress(0.94, "Saving MP4 to Gallery...")
         val (savedUri, fileSize) = PhotoEditEngine.writeToMediaStore(context, fileName, "video/mp4") { out ->
             FileInputStream(tempOut).use { inp -> inp.copyTo(out, 65536) }

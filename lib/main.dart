@@ -20,16 +20,16 @@ void main() {
       systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
-  runApp(const DeepLensApp());
+  runApp(const AiEnhancerApp());
 }
 
-class DeepLensApp extends StatelessWidget {
-  const DeepLensApp({super.key});
+class AiEnhancerApp extends StatelessWidget {
+  const AiEnhancerApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'DeepLens AI',
+      title: 'Ai Enhancer',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -42,19 +42,19 @@ class DeepLensApp extends StatelessWidget {
           surface: Color(0xFF0A0D18),
         ),
       ),
-      home: const DeepLensShell(),
+      home: const AiEnhancerShell(),
     );
   }
 }
 
-class DeepLensShell extends StatefulWidget {
-  const DeepLensShell({super.key});
+class AiEnhancerShell extends StatefulWidget {
+  const AiEnhancerShell({super.key});
 
   @override
-  State<DeepLensShell> createState() => _DeepLensShellState();
+  State<AiEnhancerShell> createState() => _AiEnhancerShellState();
 }
 
-class _DeepLensShellState extends State<DeepLensShell> {
+class _AiEnhancerShellState extends State<AiEnhancerShell> {
   int _tabIndex = 0;
   AppSettings _settings = const AppSettings();
   MediaAsset? _media;
@@ -78,9 +78,9 @@ class _DeepLensShellState extends State<DeepLensShell> {
         id: 'welcome',
         isUser: false,
         aiMode: AiMode.argon,
-        providerBadge: 'DeepLens AI • Developed by Deep',
+        providerBadge: 'Ai Enhancer • Developed by Deep',
         text:
-            'Welcome! Ami DeepLens AI — sudhu **Photo & Video Editing (up to 8K & 16K)** er jonno banano.\n\n'
+            'Welcome! Ami Ai Enhancer — sudhu **Photo & Video Editing (up to 8K & 16K)** er jonno banano.\n\n'
             '• Photo ba Video add koro (+ icon)\n'
             '• English, বাংলা বা Banglish e bolo kemon edit lagbe\n'
             '• Free Local AI built-in — ar proyojon hole Gemini, ChatGPT, OpenRouter, Groq & free editing apps (Snapseed, CapCut, VN, Photopea) Hub theke connect korte paro!',
@@ -263,7 +263,7 @@ class _DeepLensShellState extends State<DeepLensShell> {
       });
       _toast(
         result.isVideo
-            ? 'Saved MP4 ${result.width}×${result.height} (${result.sizeLabel}) to Movies/DeepLensAI!'
+            ? 'Saved MP4 ${result.width}×${result.height} (${result.sizeLabel}) to Movies/AiEnhancer!'
             : 'Saved ${result.presetOrNote} ${result.width}×${result.height} (${result.sizeLabel})!',
       );
     } catch (e) {
@@ -278,7 +278,7 @@ class _DeepLensShellState extends State<DeepLensShell> {
 
   Future<void> _bridgeExternalAi(String url, String prompt, String name) async {
     final fullPrompt =
-        'Act as an 8K/16K Photo & Video Editor assistant for DeepLens AI. Return ONLY JSON {"reply":"...","edits":{exposure,brightness,contrast,saturation,vibrance,warmth,tint,highlights,shadows,sharpness,clarity,denoise,vignette,fade,sepia,grain,grayscale,aspectRatio,resolution,speed,mute}} for this edit request: $prompt';
+        'Act as an 8K/16K Photo & Video Editor assistant for Ai Enhancer. Return ONLY JSON {"reply":"...","edits":{exposure,brightness,contrast,saturation,vibrance,warmth,tint,highlights,shadows,sharpness,clarity,denoise,vignette,fade,sepia,grain,grayscale,aspectRatio,resolution,speed,mute}} for this edit request: $prompt';
     await NativeBridge.copyAndOpenUrl(url: url, copyText: fullPrompt);
     _toast('Copied JSON edit prompt — paste into $name free, then paste reply back here!');
   }

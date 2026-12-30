@@ -1,4 +1,4 @@
-# DeepLens AI — 8K & 16K Photo & Video Editing Studio
+# Ai Enhancer — 8K & 16K Photo & Video Editing Studio
 
 > **Developed by Deep** • Personal AI Studio exclusively for Photo & Video Editing up to **8K & 16K**.
 
@@ -18,7 +18,7 @@
   - **OpenRouter Free Vision Models** (`Gemma 3`, `Llama 3.2 Vision`, `DeepSeek Free`)
   - **Groq Free Ultra-Fast AI** (`Llama 3.3 70B` / `Llama 3.1 8B`)
   - **Connected Free Editing Apps Bridge:** Gemini, ChatGPT, Snapseed, Photopea Web, CapCut, VN Video Editor, Lightroom Mobile, InShot, Upscale.media, Remove.bg, Adobe Express, Hugging Face Spaces (Real-ESRGAN), Alight Motion & PicsArt.
-  - **Share-In Support (`ACTION_SEND`)**: Share any photo or video from Gallery or another app directly into DeepLens AI!
+  - **Share-In Support (`ACTION_SEND`)**: Share any photo or video from Gallery or another app directly into Ai Enhancer!
 - **iOS 27 ("i27") Liquid Glass UI**
   - Deep obsidian dark rainbow glowing aurora animation (`RepaintBoundary` isolated for 60/120fps)
   - Frosted liquid glass surfaces, floating capsule bottom dock, live FPS monitor, adjustable blur & glow speed inside **Developer Options** (`Developed by Deep`).
@@ -26,6 +26,6 @@
 ## Download APK
 
 Download the latest compiled Android APK from the **Releases** tab:
-`https://github.com/Deep373-hay/DeepLens-AI/releases`
+`https://github.com/Deep373-hay/Ai-Enhancer/releases`
 
-Or trigger **Actions → Build DeepLens AI APK** anytime to compile a fresh release build from source.
+Or trigger **Actions → Build Ai Enhancer APK** anytime to compile a fresh release build from source.

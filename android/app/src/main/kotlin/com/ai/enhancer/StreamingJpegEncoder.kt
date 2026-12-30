@@ -1,4 +1,4 @@
-package com.deep.deeplens.deeplens_ai
+package com.ai.enhancer
 
 import java.io.BufferedOutputStream
 import java.io.OutputStream

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.deep.deeplens.deeplens_ai"
+    namespace = "com.ai.enhancer"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -14,7 +14,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.deep.deeplens.ai"
+        applicationId = "com.ai.enhancer"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

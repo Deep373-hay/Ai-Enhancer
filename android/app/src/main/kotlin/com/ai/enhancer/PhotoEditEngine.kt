@@ -1,4 +1,4 @@
-package com.deep.deeplens.deeplens_ai
+package com.ai.enhancer
 
 import android.content.ContentValues
 import android.content.Context
@@ -170,7 +170,7 @@ object PhotoEditEngine {
         // Step 4: Stream 16-row strips with Catmull-Rom (Argon/Helium) or Bilinear (Neon) upscaling
         // directly into StreamingJpegEncoder -> MediaStore output stream!
         val useCubic = aiMode != "neon"
-        val fileName = "DeepLens_${resPreset.uppercase()}_${aiMode.uppercase()}_${System.currentTimeMillis()}.jpg"
+        val fileName = "AiEnhancer_${resPreset.uppercase()}_${aiMode.uppercase()}_${System.currentTimeMillis()}.jpg"
         onProgress(0.42, "Streaming ${dstW}×${dstH} ${resPreset.uppercase()} JPEG...")
 
         val (savedUri, fileSize) = writeToMediaStore(context, fileName, "image/jpeg") { out ->
@@ -741,9 +741,9 @@ object PhotoEditEngine {
                 MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
             val relPath = if (isVideo) {
-                "${Environment.DIRECTORY_MOVIES}/DeepLensAI"
+                "${Environment.DIRECTORY_MOVIES}/AiEnhancer"
             } else {
-                "${Environment.DIRECTORY_PICTURES}/DeepLensAI"
+                "${Environment.DIRECTORY_PICTURES}/AiEnhancer"
             }
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -773,7 +773,7 @@ object PhotoEditEngine {
                 context.getExternalFilesDir(
                     if (mimeType.startsWith("video/")) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
                 ),
-                "DeepLensAI"
+                "AiEnhancer"
             ).apply { mkdirs() }
             val outFile = File(dir, fileName)
             FileOutputStream(outFile).use { out -> writer(out) }

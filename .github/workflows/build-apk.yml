@@ -1,4 +1,4 @@
-name: Build DeepLens AI APK
+name: Build Ai Enhancer APK
 
 on:
   push:
@@ -30,18 +30,18 @@ jobs:
       - name: Build Release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk DeepLens-AI-v1.0.0.apk
+          cp build/app/outputs/flutter-apk/app-release.apk Ai-Enhancer-v1.0.0.apk
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeepLens-AI-APK
-          path: DeepLens-AI-v1.0.0.apk
+          name: Ai-Enhancer-APK
+          path: Ai-Enhancer-v1.0.0.apk
       - name: Publish Latest Release
         if: startsWith(github.ref, 'refs/heads/main')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0
-          name: DeepLens AI v1.0.0 (8K & 16K Studio)
+          name: Ai Enhancer v1.0.0 (8K & 16K Studio)
           body: |
             Personal Photo & Video Editing AI Studio up to 8K & 16K.
             - **iOS 27 Liquid Glass UI** with dark rainbow glowing animations
@@ -49,4 +49,4 @@ jobs:
             - **AI Engine Modes**: Neon, Argon, Helium
             - **Free AI & Apps Hub**: Offline Local AI (EN/BN/Banglish), Gemini Free API, ChatGPT API, OpenRouter Free, Groq Free, Snapseed, CapCut, VN, Lightroom, Photopea & more
             - **Developed by Deep**
-          files: DeepLens-AI-v1.0.0.apk
+          files: Ai-Enhancer-v1.0.0.apk

@@ -674,7 +674,7 @@ class _ChatBubble extends StatelessWidget {
                   Icon(Icons.auto_awesome_rounded, size: 13, color: accent),
                   const SizedBox(width: 5),
                   Text(
-                    msg.providerBadge ?? 'DeepLens ${msg.aiMode.label}',
+                    msg.providerBadge ?? 'Ai Enhancer ${msg.aiMode.label}',
                     style: TextStyle(color: accent, fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 0.3),
                   ),
                 ],

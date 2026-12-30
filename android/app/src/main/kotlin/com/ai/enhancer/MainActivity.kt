@@ -1,4 +1,4 @@
-package com.deep.deeplens.deeplens_ai
+package com.ai.enhancer
 
 import android.app.Activity
 import android.app.ActivityManager
@@ -28,10 +28,10 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
 
-    private val CHANNEL = "com.deep.deeplens/native"
-    private val PROGRESS_CHANNEL = "com.deep.deeplens/progress"
+    private val CHANNEL = "com.ai.enhancer/native"
+    private val PROGRESS_CHANNEL = "com.ai.enhancer/progress"
     private val PICK_MEDIA_CODE = 4201
-    private val PREFS_NAME = "deeplens_ai_prefs"
+    private val PREFS_NAME = "ai_enhancer_prefs"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,7 +56,7 @@ class MainActivity : FlutterActivity() {
 
         // Register native TextureView video preview PlatformView
         flutterEngine.platformViewsController.registry.registerViewFactory(
-            "com.deep.deeplens/video_preview",
+            "com.ai.enhancer/video_preview",
             VideoPreviewFactory(flutterEngine.dartExecutor.binaryMessenger)
         )
 
@@ -435,7 +435,7 @@ class MainActivity : FlutterActivity() {
 
     private fun copyText(text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("DeepLens AI", text))
+        cm.setPrimaryClip(ClipData.newPlainText("Ai Enhancer", text))
     }
 
     private fun copyUriToCacheAndInspect(uri: Uri, hintMime: String?): Map<String, Any> {

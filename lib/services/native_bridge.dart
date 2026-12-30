@@ -8,8 +8,8 @@ class ProgressEvent {
 }
 
 class NativeBridge {
-  static const MethodChannel _ch = MethodChannel('com.deep.deeplens/native');
-  static const EventChannel _prog = EventChannel('com.deep.deeplens/progress');
+  static const MethodChannel _ch = MethodChannel('com.ai.enhancer/native');
+  static const EventChannel _prog = EventChannel('com.ai.enhancer/progress');
 
   static Stream<ProgressEvent> get progressStream => _prog.receiveBroadcastStream().map((event) {
         if (event is Map) {
@@ -43,7 +43,7 @@ class NativeBridge {
     final bytes = data.buffer.asUint8List();
     final res = await _ch.invokeMethod<dynamic>('saveBytesToCache', {
       'bytes': bytes,
-      'name': 'deeplens_kolkata_demo.jpg',
+      'name': 'ai_enhancer_kolkata_demo.jpg',
     });
     if (res is Map) {
       return MediaAsset.fromMap(res, isDemo: true);
@@ -63,7 +63,7 @@ class NativeBridge {
     if (res is Map) {
       return ExportResult(
         savedUri: res['savedUri'] as String? ?? '',
-        fileName: res['fileName'] as String? ?? 'DeepLens.jpg',
+        fileName: res['fileName'] as String? ?? 'AiEnhancer.jpg',
         width: (res['width'] as num?)?.toInt() ?? 0,
         height: (res['height'] as num?)?.toInt() ?? 0,
         fileSizeBytes: (res['fileSizeBytes'] as num?)?.toInt() ?? 0,
@@ -88,7 +88,7 @@ class NativeBridge {
     if (res is Map) {
       return ExportResult(
         savedUri: res['savedUri'] as String? ?? '',
-        fileName: res['fileName'] as String? ?? 'DeepLens.mp4',
+        fileName: res['fileName'] as String? ?? 'AiEnhancer.mp4',
         width: (res['width'] as num?)?.toInt() ?? 0,
         height: (res['height'] as num?)?.toInt() ?? 0,
         fileSizeBytes: (res['fileSizeBytes'] as num?)?.toInt() ?? 0,

@@ -42,7 +42,7 @@ class ConnectedEditingApp {
   });
 }
 
-/// All free AI assistants & editing apps connected inside DeepLens AI's Ecosystem Hub.
+/// All free AI assistants & editing apps connected inside Ai Enhancer's Ecosystem Hub.
 const List<ConnectedEditingApp> kConnectedApps = [
   ConnectedEditingApp(
     id: 'gemini_web',
@@ -169,7 +169,7 @@ const List<ConnectedEditingApp> kConnectedApps = [
 
 class AiEngine {
   static String _systemPrompt(AiMode mode, bool isVideo, EditParams current) => '''
-You are DeepLens AI (${mode.label} mode — ${mode.tagline}), a personal photo and video editing AI developed by Deep.
+You are Ai Enhancer (${mode.label} mode — ${mode.tagline}), a personal photo and video editing AI developed by Deep.
 STRICT RULE: You ONLY help with photo & video editing, color grading, upscaling (up to 8K & 16K), restoration, cropping, video trim/speed/audio, and camera looks. If the user asks something completely unrelated to photo/video editing, politely steer them back to editing.
 Respond in the same language style as the user (English, Bengali, or Banglish). Keep replies concise, friendly, and practical.
 Always return a STRICT JSON object with NO markdown fences and NO extra text outside JSON:
@@ -296,8 +296,8 @@ Current edits: ${jsonEncode(current.toMap(aiMode: mode))}
               current: currentParams,
               imageB64: visionB64,
               extraHeaders: const {
-                'HTTP-Referer': 'https://github.com/Deep373-hay/DeepLens-AI',
-                'X-Title': 'DeepLens AI',
+                'HTTP-Referer': 'https://github.com/Deep373-hay/Ai-Enhancer',
+                'X-Title': 'Ai Enhancer',
               },
             );
           case AiProvider.groq:
@@ -585,7 +585,7 @@ Current edits: ${jsonEncode(current.toMap(aiMode: mode))}
         !has(['photo', 'video', 'edit', '8k', '16k', 'filter', 'color', 'bright', 'dark', 'crop'])) {
       return AiEditResponse(
         reply:
-            'Ami DeepLens AI — sudhu **Photo & Video Editing (up to 8K & 16K)** er jonno banano! Photo ba video select kore bolo kemon look lagbe (jemon: *"8K cinematic sunset"*, *"HDR pop"*, *"B&W moody"*, ba *"slow mo 0.5x"*).',
+            'Ami Ai Enhancer — sudhu **Photo & Video Editing (up to 8K & 16K)** er jonno banano! Photo ba video select kore bolo kemon look lagbe (jemon: *"8K cinematic sunset"*, *"HDR pop"*, *"B&W moody"*, ba *"slow mo 0.5x"*).',
         editPatch: const {},
         providerUsed: 'Local Free • ${mode.label}',
         changedLabels: const [],

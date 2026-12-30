@@ -403,7 +403,7 @@ class _NativeVideoPreviewState extends State<NativeVideoPreview> {
   }
 
   void _onPlatformViewCreated(int id) {
-    _vc = MethodChannel('com.deep.deeplens/video_view_$id');
+    _vc = MethodChannel('com.ai.enhancer/video_view_$id');
     _vc!.setMethodCallHandler((call) async {
       if (call.method == 'onPrepared' && mounted) {
         final args = call.arguments as Map?;
@@ -457,7 +457,7 @@ class _NativeVideoPreviewState extends State<NativeVideoPreview> {
               ..rotateZ(widget.params.rotation * math.pi / 180.0)
               ..scaleByDouble(widget.params.flipH ? -1.0 : 1.0, widget.params.flipV ? -1.0 : 1.0, 1.0, 1.0),
             child: AndroidView(
-              viewType: 'com.deep.deeplens/video_preview',
+              viewType: 'com.ai.enhancer/video_preview',
               creationParams: {'path': widget.path},
               creationParamsCodec: const StandardMessageCodec(),
               onPlatformViewCreated: _onPlatformViewCreated,

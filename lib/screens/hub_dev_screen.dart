@@ -144,7 +144,7 @@ class _HubDevScreenState extends State<HubDevScreen> {
                           ),
                         ),
                         Text(
-                          'DeepLens AI v1.0.0 • Photo & Video 8K/16K',
+                          'Ai Enhancer v1.0.0 • Photo & Video 8K/16K',
                           style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11),
                         ),
                       ],
@@ -525,7 +525,7 @@ class _HubDevScreenState extends State<HubDevScreen> {
                       style: TextStyle(color: Colors.white, fontSize: 13.2, fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      'Deep373-hay/DeepLens-AI • Developed by Deep',
+                      'Deep373-hay/Ai-Enhancer • Developed by Deep',
                       style: TextStyle(color: Colors.white60, fontSize: 10.8),
                     ),
                   ],
@@ -535,7 +535,7 @@ class _HubDevScreenState extends State<HubDevScreen> {
                 label: 'Open ↗',
                 selected: true,
                 accent: const Color(0xFF38BDF8),
-                onTap: () => NativeBridge.copyAndOpenUrl(url: 'https://github.com/Deep373-hay/DeepLens-AI/releases'),
+                onTap: () => NativeBridge.copyAndOpenUrl(url: 'https://github.com/Deep373-hay/Ai-Enhancer/releases'),
               ),
             ],
           ),

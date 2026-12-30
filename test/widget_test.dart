@@ -1,6 +1,6 @@
-import 'package:deeplens_ai/main.dart';
-import 'package:deeplens_ai/models/edit_models.dart';
-import 'package:deeplens_ai/services/ai_engine.dart';
+import 'package:ai_enhancer/main.dart';
+import 'package:ai_enhancer/models/edit_models.dart';
+import 'package:ai_enhancer/services/ai_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -62,10 +62,10 @@ void main() {
     }
   });
 
-  testWidgets('DeepLensApp builds and shows Enhance, AI Studio & Hub & Dev', (tester) async {
-    await tester.pumpWidget(const DeepLensApp());
+  testWidgets('AiEnhancerApp builds and shows Enhance, AI Studio & Hub & Dev', (tester) async {
+    await tester.pumpWidget(const AiEnhancerApp());
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('DeepLens AI'), findsOneWidget);
+    expect(find.text('Ai Enhancer'), findsOneWidget);
     expect(find.text('Enhance'), findsOneWidget);
     expect(find.text('AI Studio'), findsOneWidget);
     expect(find.text('Hub & Dev'), findsOneWidget);

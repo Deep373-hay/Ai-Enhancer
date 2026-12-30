@@ -79,7 +79,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'DeepLens AI',
+                    'Ai Enhancer',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 20,
@@ -524,7 +524,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                         style: const TextStyle(color: Colors.white, fontSize: 12.6, fontWeight: FontWeight.w700),
                       ),
                       Text(
-                        'Pictures/DeepLensAI • ${(widget.lastExport!.elapsedMs / 1000).toStringAsFixed(1)}s',
+                        'Pictures/AiEnhancer • ${(widget.lastExport!.elapsedMs / 1000).toStringAsFixed(1)}s',
                         style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 11),
                       ),
                     ],
