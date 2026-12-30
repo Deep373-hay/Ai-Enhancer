@@ -95,8 +95,19 @@ void main() {
     expect(r4.editPatch['grayscale'], true);
   });
 
-  test('Color matrix has 20 valid finite entries', () {
-    final p = EditParams.autoEnhance(AiMode.argon, resolution: ResolutionPreset.r8k);
+  test('Color matrix has 20 valid finite entries and autoEnhance keeps Color Lock ON', () {
+    final p = EditParams.autoEnhance(AiMode.argon);
+    expect(p.colorLock, true);
+    expect(p.resolution, ResolutionPreset.x4);
+    expect(p.exposure, 0);
+    expect(p.brightness, 0);
+    expect(p.contrast, 0);
+    expect(p.saturation, 0);
+    expect(p.vibrance, 0);
+    expect(ResolutionPreset.fromKey('2x'), ResolutionPreset.x2);
+    expect(ResolutionPreset.fromKey('4x'), ResolutionPreset.x4);
+    expect(ResolutionPreset.x2.scaleFactor, 2);
+    expect(ResolutionPreset.x4.scaleFactor, 4);
     final m = p.toColorMatrix();
     expect(m.length, 20);
     for (final v in m) {
@@ -104,14 +115,33 @@ void main() {
     }
   });
 
-  testWidgets('AiEnhancerApp builds and shows Enhance, AI Studio & Hub & Dev', (tester) async {
+  test('Local AI upscale prompts lock original colors without color boosting', () async {
+    const settings = AppSettings(aiMode: AiMode.helium, aiProvider: AiProvider.local);
+    final r = await AiEngine.processPrompt(
+      prompt: 'enhance 4x upscale hd koro',
+      settings: settings,
+      currentParams: EditParams.neutral,
+      media: null,
+    );
+    expect(r.editPatch['colorLock'], true);
+    expect(r.editPatch['exposure'], isNull);
+    expect(r.editPatch['brightness'], isNull);
+    expect(r.editPatch['vibrance'], isNull);
+  });
+
+  testWidgets('AiEnhancerApp builds and shows Enhance, COLOR LOCK, 2x/4x/8K/16K & Hub & Dev', (tester) async {
     await tester.pumpWidget(const AiEnhancerApp());
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Ai Enhancer'), findsOneWidget);
     expect(find.text('Enhance'), findsOneWidget);
     expect(find.text('AI Studio'), findsOneWidget);
     expect(find.text('Hub & Dev'), findsOneWidget);
+    expect(find.text('COLOR LOCK'), findsOneWidget);
     expect(find.text('Real-ESRGAN 4× AI'), findsOneWidget);
     expect(find.text('Fast 2-Pass GPU'), findsOneWidget);
+    expect(find.text('2×'), findsOneWidget);
+    expect(find.text('4×'), findsOneWidget);
+    expect(find.text('8K'), findsOneWidget);
+    expect(find.text('16K'), findsOneWidget);
   });
 }

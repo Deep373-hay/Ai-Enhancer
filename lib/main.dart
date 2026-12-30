@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'models/edit_models.dart';
@@ -58,7 +59,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
   int _tabIndex = 0;
   AppSettings _settings = const AppSettings();
   MediaAsset? _media;
-  EditParams _params = EditParams.autoEnhance(AiMode.argon, resolution: ResolutionPreset.r8k);
+  EditParams _params = EditParams.autoEnhance(AiMode.argon, resolution: ResolutionPreset.x4);
   final List<EditParams> _undoStack = [];
   final List<ChatMessage> _messages = [];
 
@@ -99,10 +100,10 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
         aiMode: AiMode.argon,
         providerBadge: 'Ai Enhancer • Developed by Deep',
         text:
-            'Welcome! I am Ai Enhancer — built exclusively for Photo & Video Editing up to 8K & 16K.\n\n'
-            '• Tap + to add a photo or video\n'
-            '• Describe any edit naturally (cinematic, golden hour, B&W, HDR, slow motion, mute, crop)\n'
-            '• Real-ESRGAN 4× ONNX AI & 2-Pass GPU super-resolution run offline in the background, and you can link free Gemini, ChatGPT, OpenRouter, Groq & editing apps in Hub & Dev.',
+            'Welcome! I am Ai Enhancer — built exclusively for Photo & Video Editing with true 2× / 4× Real-ESRGAN AI up to 8K & 16K.\n\n'
+            '• Enhance tab keeps Color Lock ON by default — boosts resolution & crisp edges with zero color change\n'
+            '• AI Studio lets you apply creative edits naturally (cinematic, golden hour, B&W, slow motion, mute, crop)\n'
+            '• Real-ESRGAN 4× ONNX AI & 2-Pass GPU super-resolution run offline in the background, plus free Gemini, ChatGPT, OpenRouter & Groq links in Hub & Dev.',
         time: DateTime.now(),
       ),
     );
@@ -137,7 +138,11 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
       _installedApps = installed;
       if (shared != null) {
         _media = shared;
+        _lastExport = null;
         _tabIndex = shared.isVideo ? 1 : 0;
+        if (!shared.isVideo) {
+          _params = EditParams.autoEnhance(loaded.aiMode, resolution: ResolutionPreset.x4);
+        }
       }
     });
 
@@ -158,15 +163,23 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
       case 'done':
         final d = ev.data;
         final isVideo = d['isVideo'] as bool? ?? false;
+        final previewPath = d['previewPath'] as String? ?? '';
+        if (previewPath.isNotEmpty) {
+          FileImage(File(previewPath)).evict();
+        }
         final result = ExportResult(
           savedUri: d['savedUri'] as String? ?? '',
           fileName: d['fileName'] as String? ?? (isVideo ? 'AiEnhancer.mp4' : 'AiEnhancer.jpg'),
           width: (d['width'] as num?)?.toInt() ?? 0,
           height: (d['height'] as num?)?.toInt() ?? 0,
+          inputWidth: (d['inputWidth'] as num?)?.toInt() ?? 0,
+          inputHeight: (d['inputHeight'] as num?)?.toInt() ?? 0,
           fileSizeBytes: (d['fileSizeBytes'] as num?)?.toInt() ?? 0,
           elapsedMs: (d['elapsedMs'] as num?)?.toInt() ?? 0,
           mode: d['mode'] as String? ?? _settings.aiMode.name,
           presetOrNote: (isVideo ? d['note'] : d['qualityPreset']) as String? ?? '',
+          engineUsed: d['engineUsed'] as String? ?? '',
+          previewPath: previewPath,
           isVideo: isVideo,
         );
         final batchCount = (d['batchCount'] as num?)?.toInt();
@@ -177,12 +190,14 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
         });
         if (batchCount != null && batchCount > 1) {
           _toast('Batch complete: saved $batchCount photos to Pictures/AiEnhancer!');
+        } else if (result.isVideo) {
+          _toast('Saved MP4 ${result.width}×${result.height} (${result.sizeLabel}) to Movies/AiEnhancer!');
         } else {
-          _toast(
-            result.isVideo
-                ? 'Saved MP4 ${result.width}×${result.height} (${result.sizeLabel}) to Movies/AiEnhancer!'
-                : 'Saved ${result.width}×${result.height} (${result.sizeLabel}) to Pictures/AiEnhancer!',
-          );
+          final dims = result.inputWidth > 0
+              ? '${result.inputWidth}×${result.inputHeight} → ${result.width}×${result.height}'
+              : '${result.width}×${result.height}';
+          final eng = result.engineUsed.isNotEmpty ? ' • ${result.engineUsed}' : '';
+          _toast('Saved $dims$eng (${result.sizeLabel})!');
         }
         break;
       case 'cancelled':
@@ -297,10 +312,11 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
       if (picked != null && mounted) {
         setState(() {
           _media = picked;
+          _lastExport = null;
           _undoStack.clear();
           _params = picked.isVideo
               ? EditParams.neutral.copyWith(resolution: ResolutionPreset.r4k, trimEndMs: picked.durationMs)
-              : EditParams.autoEnhance(_settings.aiMode, resolution: ResolutionPreset.r8k);
+              : EditParams.autoEnhance(_settings.aiMode, resolution: ResolutionPreset.x4);
           if (switchTab != null) {
             _tabIndex = switchTab;
           } else if (picked.isVideo) {
@@ -344,9 +360,10 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
       if (!mounted) return;
       setState(() {
         _media = demo;
-        _params = EditParams.autoEnhance(_settings.aiMode, resolution: ResolutionPreset.r8k);
+        _lastExport = null;
+        _params = EditParams.autoEnhance(_settings.aiMode, resolution: ResolutionPreset.x4);
       });
-      _toast('Loaded demo photo — drag the Before/After slider!');
+      _toast('Loaded demo photo — pick 2× or 4× and tap Upscale to compare real pixels!');
     } catch (e) {
       _toast('Demo load error: $e');
     }
@@ -403,12 +420,58 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
   Future<void> _exportCurrent() async {
     final m = _media;
     if (m == null || _exporting) return;
+
+    // Never silently fall back to GPU when the user selected Real-ESRGAN 4× AI.
+    if (!m.isVideo && _settings.enhancerEngine == 'ai' && !_modelStatus.ready) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF10131F),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          title: const Text(
+            'Real-ESRGAN 4× Model Needed',
+            style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          content: const Text(
+            'Download the one-time ~4.7 MB Real-ESRGAN 4× ONNX model (saved permanently in app storage) for true Pixelcut-style 2× / 4× AI upscaling with zero color change.\n\nOr run Fast 2-Pass GPU super-resolution right now without downloading.',
+            style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.45),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'gpu'),
+              child: const Text('Use Fast 2-Pass GPU', style: TextStyle(color: Color(0xFF94A3B8))),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF34D399),
+                foregroundColor: const Color(0xFF05050B),
+              ),
+              onPressed: () => Navigator.pop(ctx, 'download'),
+              child: const Text('Download AI Model', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+      );
+      if (choice == 'download') {
+        await _downloadAiModel();
+        return;
+      }
+      if (choice == 'gpu') {
+        await _startExportJob(m, _settings.copyWith(enhancerEngine: 'fast_gpu'));
+      }
+      return;
+    }
+
+    await _startExportJob(m, _settings);
+  }
+
+  Future<void> _startExportJob(MediaAsset m, AppSettings effectiveSettings) async {
     setState(() {
       _exporting = true;
       _exportProgress = 0.03;
       _exportStatus = m.isVideo
           ? 'Starting background BT.709 video pipeline...'
-          : 'Starting background ${_params.resolution.label.toUpperCase()} pipeline...';
+          : 'Starting ${_params.resolution.label} (${_params.colorLock ? "Color Lock" : "Custom Color"}) pipeline...';
     });
 
     try {
@@ -416,7 +479,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
         kind: m.isVideo ? 'video' : 'photo',
         paths: [m.path],
         params: _params,
-        settings: _settings,
+        settings: effectiveSettings,
       );
     } catch (e) {
       if (!mounted) return;

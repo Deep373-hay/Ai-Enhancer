@@ -63,8 +63,24 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
   bool _showFineControls = false;
 
   String _predictedDims(MediaAsset m, ResolutionPreset preset) {
+    if (m.width <= 0 || m.height <= 0) return m.resolutionTag;
+    const maxCap = 15360;
+    final factor = preset.scaleFactor;
+    if (factor != null) {
+      var w = m.width * factor;
+      var h = m.height * factor;
+      final longSide = w > h ? w : h;
+      if (longSide > maxCap) {
+        final s = maxCap / longSide;
+        w = (w * s).round();
+        h = (h * s).round();
+      }
+      w = (w ~/ 2) * 2;
+      h = (h ~/ 2) * 2;
+      return '$w×$h';
+    }
     final longEdge = preset.longEdge;
-    if (longEdge == null || m.width <= 0 || m.height <= 0) return m.resolutionTag;
+    if (longEdge == null) return m.resolutionTag;
     final srcLong = m.width > m.height ? m.width : m.height;
     final scale = longEdge / srcLong;
     final w = ((m.width * scale).round() ~/ 2) * 2;
@@ -80,6 +96,9 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
     final accent = mode.primaryAccent;
     final isPhotoReady = m != null && !m.isVideo;
     final useAi = widget.settings.enhancerEngine == 'ai';
+    final realPreview = (widget.lastExport != null && !widget.lastExport!.isVideo && widget.lastExport!.previewPath.isNotEmpty)
+        ? widget.lastExport!.previewPath
+        : null;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 110),
@@ -107,10 +126,10 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                     ),
                   ),
                   Text(
-                    'Real-ESRGAN 4× AI & 16K Photo Studio',
+                    'Real 2× / 4× / 8K / 16K • Original Colors',
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: 0.65),
-                      fontSize: 11.8,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -121,16 +140,21 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(99),
-                color: accent.withValues(alpha: 0.16),
-                border: Border.all(color: accent.withValues(alpha: 0.6), width: 0.8),
+                color: (widget.params.colorLock ? const Color(0xFF34D399) : const Color(0xFFFBBF24))
+                    .withValues(alpha: 0.16),
+                border: Border.all(
+                  color: (widget.params.colorLock ? const Color(0xFF34D399) : const Color(0xFFFBBF24))
+                      .withValues(alpha: 0.6),
+                  width: 0.8,
+                ),
               ),
               child: Text(
-                '${mode.label.toUpperCase()} AI',
+                widget.params.colorLock ? 'COLOR LOCK' : 'CUSTOM COLOR',
                 style: TextStyle(
-                  color: accent,
-                  fontSize: 10,
+                  color: widget.params.colorLock ? const Color(0xFF34D399) : const Color(0xFFFBBF24),
+                  fontSize: 9.5,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+                  letterSpacing: 0.6,
                 ),
               ),
             ),
@@ -138,7 +162,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
         ),
         const SizedBox(height: 16),
 
-        // Preview or Empty Drop Zone
+        // Real Before / After Comparison Viewer with 1x/2x/4x Zoom Inspect
         LiquidGlassCard(
           blur: blur,
           radius: 28,
@@ -149,9 +173,13 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
               ? Column(
                   children: [
                     BeforeAfterPreview(
+                      key: ValueKey('${m.path}_${realPreview ?? "orig"}_${widget.lastExport?.elapsedMs ?? 0}'),
                       media: m,
                       params: widget.params,
-                      enhancedBadge: '${widget.params.resolution.label.toUpperCase()} • ${useAi && widget.modelStatus.ready ? "AI 4×" : "GPU 2P"}',
+                      enhancedPreviewPath: realPreview,
+                      enhancedBadge: realPreview != null
+                          ? '${widget.lastExport!.width}×${widget.lastExport!.height}'
+                          : '${widget.params.resolution.label} • ${useAi && widget.modelStatus.ready ? "AI" : "GPU"}',
                       height: 286,
                     ),
                     const SizedBox(height: 10),
@@ -183,7 +211,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                           ),
                           const SizedBox(width: 6),
                           GlassChip(
-                            label: 'AI Edit',
+                            label: 'Edit',
                             icon: Icons.auto_fix_high_rounded,
                             accent: accent,
                             selected: true,
@@ -218,12 +246,12 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                       ),
                       const SizedBox(height: 14),
                       const Text(
-                        'Upscale Photos up to 16K',
+                        'Upscale Resolution 2× & 4×',
                         style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        'Real-ESRGAN 4× ONNX • 2-Pass GPU • OOM-Safe Tiles',
+                        'Real-ESRGAN 4× AI • Zero color shift • Pixel-sharp edges',
                         style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11.8),
                       ),
                       const SizedBox(height: 18),
@@ -275,7 +303,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text(
-                    'Super-Resolution Engine',
+                    'Upscaler AI Engine',
                     style: TextStyle(color: Colors.white, fontSize: 13.2, fontWeight: FontWeight.w700),
                   ),
                   Container(
@@ -286,7 +314,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                           .withValues(alpha: 0.16),
                     ),
                     child: Text(
-                      widget.modelStatus.ready ? 'AI READY (${widget.modelStatus.sizeLabel})' : 'GPU READY',
+                      widget.modelStatus.ready ? 'AI READY (${widget.modelStatus.sizeLabel})' : 'DOWNLOAD NEEDED',
                       style: TextStyle(
                         color: widget.modelStatus.ready ? const Color(0xFF34D399) : const Color(0xFFFBBF24),
                         fontSize: 9.4,
@@ -323,14 +351,14 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
               const SizedBox(height: 9),
               Text(
                 useAi
-                    ? 'Multi-threaded CPU ONNX Runtime with ${widget.settings.aiTileSize}px Canvas tiles (no NNAPI crashes). Saved permanently inside app storage.'
-                    : 'Pass 1: 16-tap Catmull-Rom + edge-preserving de-blocking. Pass 2: Anime4K Sobel edge reconstruction + luma-only CAS boost.',
+                    ? 'Full-resolution strip-streamed ONNX Real-ESRGAN (${widget.settings.aiTileSize}px tiles, <40 MB RAM). Reconstructs sharp edges & detail without changing colors.'
+                    : 'Pass 1: 16-tap Catmull-Rom + de-blocking. Pass 2: Anime4K Sobel edge reconstruction + luma-only CAS boost with zero color shift.',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.64), fontSize: 11.1, height: 1.35),
               ),
               if (useAi && !widget.modelStatus.ready && !widget.downloadingModel) ...[
                 const SizedBox(height: 10),
                 RainbowGlassButton(
-                  label: 'Download Real-ESRGAN 4× Model (~4.9 MB)',
+                  label: 'Download Real-ESRGAN 4× Model (~4.7 MB)',
                   icon: Icons.cloud_download_rounded,
                   colors: const [Color(0xFF34D399), Color(0xFF38BDF8)],
                   height: 44,
@@ -370,7 +398,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
         ),
         const SizedBox(height: 12),
 
-        // AI Mode selector (Neon / Argon / Helium)
+        // Scale Multiplier / Resolution Picker (2x, 4x, 8K, 16K) + Color Lock toggle
         LiquidGlassCard(
           blur: blur,
           radius: 24,
@@ -382,52 +410,15 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text(
-                    'AI Processing Profile',
+                    'Upscale Multiplier / Target',
                     style: TextStyle(color: Colors.white, fontSize: 13.2, fontWeight: FontWeight.w700),
                   ),
                   Text(
-                    mode.tagline,
-                    style: TextStyle(color: accent, fontSize: 11.2, fontWeight: FontWeight.w700),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              AiModePillSelector(
-                current: mode,
-                onChanged: (next) {
-                  widget.onModeChanged(next);
-                  widget.onParamsChanged(EditParams.autoEnhance(next, resolution: widget.params.resolution));
-                },
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // Resolution Selector up to 8K & 16K
-        LiquidGlassCard(
-          blur: blur,
-          radius: 24,
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Target Output Quality',
-                    style: TextStyle(color: Colors.white, fontSize: 13.2, fontWeight: FontWeight.w700),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(99),
-                      color: const Color(0xFF34D399).withValues(alpha: 0.16),
-                    ),
-                    child: const Text(
-                      'BACKGROUND SAFE',
-                      style: TextStyle(color: Color(0xFF34D399), fontSize: 9.5, fontWeight: FontWeight.w800),
+                    widget.params.colorLock ? '0% color shift' : 'Custom color active',
+                    style: TextStyle(
+                      color: widget.params.colorLock ? const Color(0xFF34D399) : const Color(0xFFFBBF24),
+                      fontSize: 10.6,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ],
@@ -435,13 +426,13 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
               const SizedBox(height: 10),
               Row(
                 children: [
-                  ResolutionPreset.r2k,
-                  ResolutionPreset.r4k,
+                  ResolutionPreset.x2,
+                  ResolutionPreset.x4,
                   ResolutionPreset.r8k,
                   ResolutionPreset.r16k,
                 ].map((preset) {
                   final active = widget.params.resolution == preset;
-                  final isUltra = preset == ResolutionPreset.r8k || preset == ResolutionPreset.r16k;
+                  final isAiScale = preset == ResolutionPreset.x2 || preset == ResolutionPreset.x4;
                   return Expanded(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 3),
@@ -454,7 +445,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                             borderRadius: BorderRadius.circular(16),
                             gradient: active
                                 ? LinearGradient(
-                                    colors: isUltra
+                                    colors: isAiScale
                                         ? mode.glowColors.map((e) => e.withValues(alpha: 0.36)).toList()
                                         : [accent.withValues(alpha: 0.28), accent.withValues(alpha: 0.14)],
                                   )
@@ -471,7 +462,7 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                                 preset.label,
                                 style: TextStyle(
                                   color: active ? Colors.white : Colors.white70,
-                                  fontSize: 15,
+                                  fontSize: 15.5,
                                   fontWeight: FontWeight.w800,
                                 ),
                               ),
@@ -497,29 +488,26 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                 children: [
                   Expanded(
                     child: GlassChip(
-                      label: 'AI Auto Enhance',
-                      icon: Icons.auto_awesome_rounded,
-                      accent: accent,
-                      selected: true,
-                      onTap: () => widget.onParamsChanged(
-                        EditParams.autoEnhance(mode, resolution: widget.params.resolution),
-                      ),
+                      label: widget.params.colorLock ? 'Color Lock: ON' : 'Color Lock: OFF',
+                      icon: widget.params.colorLock ? Icons.lock_rounded : Icons.lock_open_rounded,
+                      accent: const Color(0xFF34D399),
+                      selected: widget.params.colorLock,
+                      onTap: () {
+                        final nextLock = !widget.params.colorLock;
+                        widget.onParamsChanged(
+                          nextLock
+                              ? EditParams.autoEnhance(mode, resolution: widget.params.resolution)
+                              : widget.params.copyWith(colorLock: false),
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(width: 8),
                   GlassChip(
-                    label: _showFineControls ? 'Hide Sliders' : 'Fine Tune',
+                    label: _showFineControls ? 'Hide' : 'Detail Tune',
                     icon: Icons.tune_rounded,
                     selected: _showFineControls,
                     onTap: () => setState(() => _showFineControls = !_showFineControls),
-                  ),
-                  const SizedBox(width: 8),
-                  GlassChip(
-                    label: 'Reset',
-                    icon: Icons.restart_alt_rounded,
-                    onTap: () => widget.onParamsChanged(
-                      EditParams.neutral.copyWith(resolution: widget.params.resolution),
-                    ),
                   ),
                 ],
               ),
@@ -534,9 +522,17 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
             radius: 24,
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  widget.params.colorLock
+                      ? 'Pure detail & de-block controls (color sliders locked at 0).'
+                      : 'Color Lock is OFF — color edits will apply on export.',
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 10.8),
+                ),
+                const SizedBox(height: 6),
                 GlassSliderRow(
-                  label: 'Edge Sharpness',
+                  label: 'Edge Sharpness (GPU Fallback)',
                   value: widget.params.sharpness,
                   min: 0,
                   max: 100,
@@ -544,66 +540,83 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                   onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(sharpness: v)),
                 ),
                 GlassSliderRow(
-                  label: 'HDR Clarity',
-                  value: widget.params.clarity,
-                  min: -50,
-                  max: 100,
-                  accent: accent,
-                  onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(clarity: v)),
-                ),
-                GlassSliderRow(
-                  label: 'Noise Reduction / De-block',
+                  label: 'Noise / De-block Strength',
                   value: widget.params.denoise,
                   min: 0,
                   max: 100,
                   accent: accent,
                   onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(denoise: v)),
                 ),
-                GlassSliderRow(
-                  label: 'Vibrance / Color Pop',
-                  value: widget.params.vibrance,
-                  min: -100,
-                  max: 100,
-                  accent: accent,
-                  onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(vibrance: v)),
-                ),
-                GlassSliderRow(
-                  label: 'Exposure',
-                  value: widget.params.exposure,
-                  min: -100,
-                  max: 100,
-                  accent: accent,
-                  onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(exposure: v)),
-                ),
-                GlassSliderRow(
-                  label: 'Shadow Lift',
-                  value: widget.params.shadows,
-                  min: -100,
-                  max: 100,
-                  accent: accent,
-                  onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(shadows: v)),
-                ),
-                GlassSliderRow(
-                  label: 'Highlight Recovery',
-                  value: widget.params.highlights,
-                  min: -100,
-                  max: 100,
-                  accent: accent,
-                  onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(highlights: v)),
-                ),
+                if (!widget.params.colorLock) ...[
+                  GlassSliderRow(
+                    label: 'Exposure',
+                    value: widget.params.exposure,
+                    min: -100,
+                    max: 100,
+                    accent: const Color(0xFFFBBF24),
+                    onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(exposure: v)),
+                  ),
+                  GlassSliderRow(
+                    label: 'Vibrance',
+                    value: widget.params.vibrance,
+                    min: -100,
+                    max: 100,
+                    accent: const Color(0xFFFBBF24),
+                    onChanged: (v) => widget.onParamsChanged(widget.params.copyWith(vibrance: v)),
+                  ),
+                ],
               ],
             ),
           ),
         ],
+
+        const SizedBox(height: 12),
+
+        // AI Mode selector (Neon / Argon / Helium)
+        LiquidGlassCard(
+          blur: blur,
+          radius: 24,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Processing Profile',
+                    style: TextStyle(color: Colors.white, fontSize: 13.2, fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    mode.tagline,
+                    style: TextStyle(color: accent, fontSize: 11.2, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              AiModePillSelector(
+                current: mode,
+                onChanged: (next) {
+                  widget.onModeChanged(next);
+                  widget.onParamsChanged(
+                    widget.params.colorLock
+                        ? EditParams.autoEnhance(next, resolution: widget.params.resolution)
+                        : widget.params,
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
 
         const SizedBox(height: 14),
 
         // Export CTA + Progress / Cancel
         RainbowGlassButton(
           label: widget.exporting
-              ? '${(widget.exportProgress * 100).round()}%  Processing in background...'
-              : 'Export ${widget.params.resolution.label.toUpperCase()} Ultra Photo',
-          icon: Icons.download_rounded,
+              ? '${(widget.exportProgress * 100).round()}%  Upscaling...'
+              : 'Upscale & Save ${widget.params.resolution.label} (${widget.params.colorLock ? "Original Colors" : "Custom Color"})',
+          icon: Icons.high_quality_rounded,
           loading: widget.exporting,
           colors: mode.glowColors,
           height: 56,
@@ -668,12 +681,14 @@ class _EnhanceScreenState extends State<EnhanceScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Saved ${widget.lastExport!.width}×${widget.lastExport!.height} (${widget.lastExport!.sizeLabel})',
+                        widget.lastExport!.inputWidth > 0
+                            ? '${widget.lastExport!.inputWidth}×${widget.lastExport!.inputHeight} → ${widget.lastExport!.width}×${widget.lastExport!.height}'
+                            : 'Saved ${widget.lastExport!.width}×${widget.lastExport!.height}',
                         style: const TextStyle(color: Colors.white, fontSize: 12.6, fontWeight: FontWeight.w700),
                       ),
                       Text(
-                        'Pictures/AiEnhancer • ${(widget.lastExport!.elapsedMs / 1000).toStringAsFixed(1)}s',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 11),
+                        '${widget.lastExport!.engineUsed.isNotEmpty ? widget.lastExport!.engineUsed : "Saved"} • ${widget.lastExport!.sizeLabel} • ${(widget.lastExport!.elapsedMs / 1000).toStringAsFixed(1)}s',
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 10.8),
                       ),
                     ],
                   ),

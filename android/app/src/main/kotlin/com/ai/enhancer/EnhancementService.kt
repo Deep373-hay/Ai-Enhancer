@@ -146,10 +146,14 @@ class EnhancementService : Service() {
                                 "fileName" to lr.fileName,
                                 "width" to lr.width,
                                 "height" to lr.height,
+                                "inputWidth" to lr.inputWidth,
+                                "inputHeight" to lr.inputHeight,
                                 "fileSizeBytes" to lr.fileSizeBytes,
                                 "mode" to lr.mode,
                                 "elapsedMs" to (System.currentTimeMillis() - jobStartMs),
-                                "qualityPreset" to lr.qualityPreset
+                                "qualityPreset" to lr.qualityPreset,
+                                "engineUsed" to lr.engineUsed,
+                                "previewPath" to lr.previewPath
                             )
                         )
                     }
@@ -163,7 +167,7 @@ class EnhancementService : Service() {
                         }
                         showCompletedNotification(
                             "Photo Enhanced (${res.width}×${res.height})",
-                            "Tap to open in Gallery • Pictures/AiEnhancer",
+                            "${res.engineUsed} • Saved to Pictures/AiEnhancer",
                             res.savedUri,
                             "image/jpeg"
                         )
@@ -175,10 +179,14 @@ class EnhancementService : Service() {
                                 "fileName" to res.fileName,
                                 "width" to res.width,
                                 "height" to res.height,
+                                "inputWidth" to res.inputWidth,
+                                "inputHeight" to res.inputHeight,
                                 "fileSizeBytes" to res.fileSizeBytes,
                                 "mode" to res.mode,
                                 "elapsedMs" to res.elapsedMs,
-                                "qualityPreset" to res.qualityPreset
+                                "qualityPreset" to res.qualityPreset,
+                                "engineUsed" to res.engineUsed,
+                                "previewPath" to res.previewPath
                             )
                         )
                     }

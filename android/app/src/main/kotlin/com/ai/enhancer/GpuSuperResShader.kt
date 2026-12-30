@@ -408,31 +408,34 @@ object GpuSuperResShader {
             float newLuma = (lc + (ln + ls + ll + lr) * casWeight) / (1.0 + 4.0 * casWeight);
             vec3 col = clamp(recon + vec3(clamp(newLuma - lc, -0.18, 0.18)), 0.0, 1.0);
 
-            // Color grading using BT.709 luminance so videos never look washed out
-            col = col * pow(2.0, uExposure * 1.5) + vec3(uBrightness * 0.35);
-            col.r += uWarmth * 0.16 + uTint * 0.04;
-            col.g -= uTint * 0.10;
-            col.b -= uWarmth * 0.16 - uTint * 0.04;
-            col = (col - 0.5) * (1.0 + uContrast * 0.9) + 0.5;
-            float lum = luma709(col);
-            float sat = uGray > 0.5 ? 0.0 : (1.0 + uSaturation);
-            col = mix(vec3(lum), col, sat);
-            if (uSepia > 0.01) {
-                vec3 sep = vec3(
-                    dot(col, vec3(0.393, 0.769, 0.189)),
-                    dot(col, vec3(0.349, 0.686, 0.168)),
-                    dot(col, vec3(0.272, 0.534, 0.131))
-                );
-                col = mix(col, sep, clamp(uSepia, 0.0, 1.0));
-            }
-            if (uFade > 0.01) {
-                float lift = uFade * 0.18;
-                col = col * (1.0 - lift) + vec3(lift);
-            }
-            if (uVignette > 0.01) {
-                vec2 d = vTexCoord - 0.5;
-                float vig = 1.0 - uVignette * 1.2 * dot(d, d);
-                col *= clamp(vig, 0.2, 1.0);
+            // Strict Color Lock: leave RGB colors completely untouched unless sliders are non-zero
+            float anyGrade = abs(uExposure) + abs(uBrightness) + abs(uContrast) + abs(uSaturation) + abs(uWarmth) + abs(uTint) + uSepia + uFade + uGray + uVignette;
+            if (anyGrade > 0.005) {
+                col = col * pow(2.0, uExposure * 1.5) + vec3(uBrightness * 0.35);
+                col.r += uWarmth * 0.16 + uTint * 0.04;
+                col.g -= uTint * 0.10;
+                col.b -= uWarmth * 0.16 - uTint * 0.04;
+                col = (col - 0.5) * (1.0 + uContrast * 0.9) + 0.5;
+                float lum = luma709(col);
+                float sat = uGray > 0.5 ? 0.0 : (1.0 + uSaturation);
+                col = mix(vec3(lum), col, sat);
+                if (uSepia > 0.01) {
+                    vec3 sep = vec3(
+                        dot(col, vec3(0.393, 0.769, 0.189)),
+                        dot(col, vec3(0.349, 0.686, 0.168)),
+                        dot(col, vec3(0.272, 0.534, 0.131))
+                    );
+                    col = mix(col, sep, clamp(uSepia, 0.0, 1.0));
+                }
+                if (uFade > 0.01) {
+                    float lift = uFade * 0.18;
+                    col = col * (1.0 - lift) + vec3(lift);
+                }
+                if (uVignette > 0.01) {
+                    vec2 d = vTexCoord - 0.5;
+                    float vig = 1.0 - uVignette * 1.2 * dot(d, d);
+                    col *= clamp(vig, 0.2, 1.0);
+                }
             }
             gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
         }

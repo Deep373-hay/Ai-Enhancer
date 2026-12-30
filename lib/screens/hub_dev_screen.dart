@@ -152,7 +152,7 @@ class _HubDevScreenState extends State<HubDevScreen> {
                           ),
                         ),
                         Text(
-                          'Ai Enhancer v1.1.1 • Photo & Video 8K/16K',
+                          'Ai Enhancer v1.2.0 • 2×/4× AI & 8K/16K',
                           style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11),
                         ),
                       ],

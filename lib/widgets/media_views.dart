@@ -6,9 +6,12 @@ import 'package:flutter/services.dart';
 import '../models/edit_models.dart';
 
 /// Interactive Before / After comparison wipe slider for Photo Enhance mode.
+/// Shows the REAL AI-upscaled output photo when [enhancedPreviewPath] is provided
+/// (zero fake color/brightness filters) with 1× / 2× / 4× Zoom Inspect!
 class BeforeAfterPreview extends StatefulWidget {
   final MediaAsset media;
   final EditParams params;
+  final String? enhancedPreviewPath;
   final String enhancedBadge;
   final double height;
 
@@ -16,6 +19,7 @@ class BeforeAfterPreview extends StatefulWidget {
     super.key,
     required this.media,
     required this.params,
+    this.enhancedPreviewPath,
     required this.enhancedBadge,
     this.height = 290,
   });
@@ -25,53 +29,63 @@ class BeforeAfterPreview extends StatefulWidget {
 }
 
 class _BeforeAfterPreviewState extends State<BeforeAfterPreview> {
-  double _split = 0.56;
+  double _split = 0.52;
+  double _zoom = 1.0;
 
   @override
   Widget build(BuildContext context) {
+    final enhancedPath = widget.enhancedPreviewPath;
+    final hasRealEnhanced = enhancedPath != null &&
+        enhancedPath.isNotEmpty &&
+        File(enhancedPath).existsSync();
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
         final h = widget.height;
-        final matrix = widget.params.toColorMatrix();
         final file = File(widget.media.path);
 
-        Widget img({required bool filtered}) {
-          Widget base = widget.media.isDemo && !file.existsSync()
-              ? Image.asset('assets/sample_studio.jpg', fit: BoxFit.cover, width: w, height: h)
+        Widget buildOriginal() {
+          return widget.media.isDemo && !file.existsSync()
+              ? Image.asset('assets/sample_studio.jpg', fit: BoxFit.contain, width: w, height: h)
               : Image.file(
                   file,
-                  fit: BoxFit.cover,
+                  fit: BoxFit.contain,
                   width: w,
                   height: h,
                   gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => Image.asset('assets/sample_studio.jpg', fit: BoxFit.cover, width: w, height: h),
+                  errorBuilder: (_, _, _) => Image.asset('assets/sample_studio.jpg', fit: BoxFit.contain, width: w, height: h),
                 );
-          if (filtered) {
-            base = ColorFiltered(colorFilter: ColorFilter.matrix(matrix), child: base);
-            if (widget.params.vignette > 1) {
-              base = Stack(
-                fit: StackFit.expand,
-                children: [
-                  base,
-                  IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: RadialGradient(
-                          radius: 0.92,
-                          colors: [
-                            Colors.transparent,
-                            Colors.black.withValues(alpha: (widget.params.vignette / 100.0 * 0.65).clamp(0.0, 0.7)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            }
+        }
+
+        Widget buildEnhanced() {
+          if (hasRealEnhanced) {
+            return Image.file(
+              File(enhancedPath),
+              fit: BoxFit.contain,
+              width: w,
+              height: h,
+              filterQuality: FilterQuality.high,
+              gaplessPlayback: true,
+            );
           }
-          return base;
+          // When Color Lock is on and not yet processed, show the TRUE untouched original (no fake brightness trick!)
+          if (widget.params.colorLock) {
+            return buildOriginal();
+          }
+          return ColorFiltered(
+            colorFilter: ColorFilter.matrix(widget.params.toColorMatrix()),
+            child: buildOriginal(),
+          );
+        }
+
+        Widget zoomed(Widget child) {
+          if (_zoom <= 1.01) return child;
+          return Transform.scale(
+            scale: _zoom,
+            alignment: Alignment.center,
+            child: child,
+          );
         }
 
         return GestureDetector(
@@ -83,18 +97,19 @@ class _BeforeAfterPreviewState extends State<BeforeAfterPreview> {
           },
           child: ClipRRect(
             borderRadius: BorderRadius.circular(24),
-            child: SizedBox(
+            child: Container(
               width: w,
               height: h,
+              color: const Color(0xFF070910),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  // Enhanced (right side full layer)
-                  img(filtered: true),
+                  // Enhanced (right side — real AI upscaled output!)
+                  zoomed(buildEnhanced()),
                   // Original (left side clipped layer)
                   ClipRect(
                     clipper: _LeftSplitClipper(_split),
-                    child: img(filtered: false),
+                    child: zoomed(buildOriginal()),
                   ),
                   // Split hairline
                   Positioned(
@@ -131,7 +146,7 @@ class _BeforeAfterPreviewState extends State<BeforeAfterPreview> {
                       height: 36,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: Colors.black.withValues(alpha: 0.58),
+                        color: Colors.black.withValues(alpha: 0.62),
                         border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.4),
                         boxShadow: [
                           BoxShadow(
@@ -147,13 +162,40 @@ class _BeforeAfterPreviewState extends State<BeforeAfterPreview> {
                   Positioned(
                     left: 10,
                     top: 10,
-                    child: _badge('BEFORE', Colors.black54, Colors.white70),
+                    child: _badge('ORIGINAL', Colors.black54, Colors.white70),
                   ),
                   Positioned(
                     right: 10,
                     top: 10,
-                    child: _badge(widget.enhancedBadge, const Color(0xAA0EA5E9), Colors.white),
+                    child: _badge(
+                      hasRealEnhanced ? widget.enhancedBadge : 'PREVIEW (${widget.params.resolution.label})',
+                      hasRealEnhanced ? const Color(0xCC059669) : const Color(0xAA0EA5E9),
+                      Colors.white,
+                    ),
                   ),
+                  // Zoom Inspect toggle (1x / 2x / 4x) to compare razor-sharp pixels!
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: GestureDetector(
+                      onTap: () {
+                        setState(() {
+                          _zoom = _zoom == 1.0 ? 2.0 : (_zoom == 2.0 ? 4.0 : 1.0);
+                        });
+                      },
+                      child: _badge(
+                        'ZOOM ${_zoom.round()}×',
+                        Colors.black.withValues(alpha: 0.72),
+                        const Color(0xFF00F5D4),
+                      ),
+                    ),
+                  ),
+                  if (!hasRealEnhanced && widget.params.colorLock)
+                    Positioned(
+                      left: 10,
+                      bottom: 10,
+                      child: _badge('TAP UPSCALE FOR REAL AI', Colors.black.withValues(alpha: 0.68), Colors.white70),
+                    ),
                 ],
               ),
             ),
@@ -172,7 +214,7 @@ class _BeforeAfterPreviewState extends State<BeforeAfterPreview> {
         ),
         child: Text(
           text,
-          style: TextStyle(color: fg, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.6),
+          style: TextStyle(color: fg, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5),
         ),
       );
 }

@@ -601,27 +601,39 @@ Current edits: ${jsonEncode(current.toMap(aiMode: mode))}
       );
     }
 
-    // Resolution presets
+    // Resolution presets — pure super-resolution with ZERO color change!
     if (has(['16k', '16 k', 'ultra master', 'max quality'])) {
       patch['resolution'] = '16k';
-      patch['sharpness'] = (64 * boost).round().clamp(0, 100);
-      patch['denoise'] = (38 * boost).round().clamp(0, 100);
-      patch['clarity'] = (36 * boost).round().clamp(0, 100);
-      notes.add('16K Master streaming preset armed (15360px long edge)');
-    } else if (has(['8k', '8 k', 'super hd', 'enhance', 'quality bar', 'upscale', 'hd koro', 'কোয়ালিটি'])) {
-      patch['resolution'] = '8k';
-      patch['sharpness'] = (52 * boost).round().clamp(0, 100);
+      patch['colorLock'] = true;
+      patch['sharpness'] = (56 * boost).round().clamp(0, 100);
       patch['denoise'] = (28 * boost).round().clamp(0, 100);
-      patch['clarity'] = (30 * boost).round().clamp(0, 100);
-      patch['vibrance'] = (22 * boost).round().clamp(0, 100);
-      notes.add('8K Ultra enhance pipeline active (7680px long edge)');
+      notes.add('16K pure resolution upscale armed (original colors locked)');
+    } else if (has(['8k', '8 k'])) {
+      patch['resolution'] = '8k';
+      patch['colorLock'] = true;
+      patch['sharpness'] = (48 * boost).round().clamp(0, 100);
+      patch['denoise'] = (24 * boost).round().clamp(0, 100);
+      notes.add('8K pure resolution upscale armed (original colors locked)');
+    } else if (has(['4x', '4 x', 'super hd', 'enhance', 'quality bar', 'upscale', 'hd koro', 'কোয়ালিটি'])) {
+      patch['resolution'] = '4x';
+      patch['colorLock'] = true;
+      patch['sharpness'] = (48 * boost).round().clamp(0, 100);
+      patch['denoise'] = (28 * boost).round().clamp(0, 100);
+      notes.add('Real-ESRGAN 4× pure upscale armed (original colors locked)');
+    } else if (has(['2x', '2 x'])) {
+      patch['resolution'] = '2x';
+      patch['colorLock'] = true;
+      patch['sharpness'] = (36 * boost).round().clamp(0, 100);
+      patch['denoise'] = (18 * boost).round().clamp(0, 100);
+      notes.add('Real-ESRGAN 2× pure upscale armed (original colors locked)');
     } else if (has(['4k', '4 k'])) {
       patch['resolution'] = '4k';
-      patch['sharpness'] = (36 * boost).round().clamp(0, 100);
-      notes.add('4K crisp resolution selected');
+      patch['colorLock'] = true;
+      notes.add('4K crisp resolution selected (original colors locked)');
     } else if (has(['2k', '2 k'])) {
       patch['resolution'] = '2k';
-      notes.add('2K fast resolution selected');
+      patch['colorLock'] = true;
+      notes.add('2K fast resolution selected (original colors locked)');
     }
 
     // Creative Looks / Presets

@@ -130,6 +130,8 @@ enum AiProvider {
 
 enum ResolutionPreset {
   original,
+  x2,
+  x4,
   r2k,
   r4k,
   r8k,
@@ -137,6 +139,8 @@ enum ResolutionPreset {
 
   String get key => switch (this) {
         ResolutionPreset.original => 'original',
+        ResolutionPreset.x2 => '2x',
+        ResolutionPreset.x4 => '4x',
         ResolutionPreset.r2k => '2k',
         ResolutionPreset.r4k => '4k',
         ResolutionPreset.r8k => '8k',
@@ -145,6 +149,8 @@ enum ResolutionPreset {
 
   String get label => switch (this) {
         ResolutionPreset.original => 'Orig',
+        ResolutionPreset.x2 => '2×',
+        ResolutionPreset.x4 => '4×',
         ResolutionPreset.r2k => '2K',
         ResolutionPreset.r4k => '4K',
         ResolutionPreset.r8k => '8K',
@@ -153,6 +159,8 @@ enum ResolutionPreset {
 
   String get dimsHint => switch (this) {
         ResolutionPreset.original => 'Native',
+        ResolutionPreset.x2 => '2× Res',
+        ResolutionPreset.x4 => '4× Res',
         ResolutionPreset.r2k => '2560px',
         ResolutionPreset.r4k => '3840px',
         ResolutionPreset.r8k => '7680px',
@@ -161,13 +169,23 @@ enum ResolutionPreset {
 
   int? get longEdge => switch (this) {
         ResolutionPreset.original => null,
+        ResolutionPreset.x2 => null,
+        ResolutionPreset.x4 => null,
         ResolutionPreset.r2k => 2560,
         ResolutionPreset.r4k => 3840,
         ResolutionPreset.r8k => 7680,
         ResolutionPreset.r16k => 15360,
       };
 
+  int? get scaleFactor => switch (this) {
+        ResolutionPreset.x2 => 2,
+        ResolutionPreset.x4 => 4,
+        _ => null,
+      };
+
   static ResolutionPreset fromKey(String? k) => switch (k?.toLowerCase()) {
+        '2x' => ResolutionPreset.x2,
+        '4x' => ResolutionPreset.x4,
         '2k' => ResolutionPreset.r2k,
         '4k' => ResolutionPreset.r4k,
         '8k' => ResolutionPreset.r8k,
@@ -234,7 +252,7 @@ class EditParams {
   final double tint; // -100..100
   final double highlights; // -100..100
   final double shadows; // -100..100
-  final double sharpness; // 0..100
+  final double sharpness; // 0..100 (GPU fallback only when colorLock is on)
   final double clarity; // -50..100
   final double denoise; // 0..100
   final double vignette; // 0..100
@@ -243,6 +261,7 @@ class EditParams {
   final double hueShift; // -180..180
   final double grain; // 0..100
   final bool grayscale;
+  final bool colorLock; // True = ZERO color/brightness/contrast/saturation modification!
   final String aspectRatio; // original, 1:1, 4:5, 9:16, 16:9, 21:9
   final int rotation; // 0, 90, 180, 270
   final bool flipH;
@@ -273,68 +292,33 @@ class EditParams {
     this.hueShift = 0,
     this.grain = 0,
     this.grayscale = false,
+    this.colorLock = false,
     this.aspectRatio = 'original',
     this.rotation = 0,
     this.flipH = false,
     this.flipV = false,
     this.watermarkText = '',
-    this.resolution = ResolutionPreset.r8k,
+    this.resolution = ResolutionPreset.x4,
     this.speed = 1.0,
     this.mute = false,
     this.trimStartMs = 0,
     this.trimEndMs = 0,
   });
 
-  static const EditParams neutral = EditParams(resolution: ResolutionPreset.original);
+  static const EditParams neutral = EditParams(resolution: ResolutionPreset.original, colorLock: true);
 
+  /// Pure super-resolution preset: ZERO color, brightness, contrast, or saturation shift.
   static EditParams autoEnhance(AiMode mode, {ResolutionPreset? resolution}) {
     final target = resolution ??
         switch (mode) {
-          AiMode.neon => ResolutionPreset.r4k,
-          AiMode.argon => ResolutionPreset.r8k,
-          AiMode.helium => ResolutionPreset.r16k,
+          AiMode.neon => ResolutionPreset.x2,
+          AiMode.argon => ResolutionPreset.x4,
+          AiMode.helium => ResolutionPreset.x4,
         };
     return switch (mode) {
-      AiMode.neon => EditParams(
-          exposure: 8,
-          brightness: 4,
-          contrast: 16,
-          saturation: 18,
-          vibrance: 22,
-          clarity: 24,
-          sharpness: 38,
-          denoise: 16,
-          shadows: 12,
-          highlights: -8,
-          resolution: target,
-        ),
-      AiMode.argon => EditParams(
-          exposure: 10,
-          brightness: 4,
-          contrast: 20,
-          saturation: 14,
-          vibrance: 26,
-          clarity: 32,
-          sharpness: 48,
-          denoise: 30,
-          shadows: 18,
-          highlights: -14,
-          resolution: target,
-        ),
-      AiMode.helium => EditParams(
-          exposure: 12,
-          brightness: 5,
-          contrast: 24,
-          saturation: 16,
-          vibrance: 30,
-          clarity: 42,
-          sharpness: 62,
-          denoise: 42,
-          shadows: 24,
-          highlights: -18,
-          vignette: 10,
-          resolution: target,
-        ),
+      AiMode.neon => EditParams(sharpness: 36, denoise: 18, colorLock: true, resolution: target),
+      AiMode.argon => EditParams(sharpness: 48, denoise: 28, colorLock: true, resolution: target),
+      AiMode.helium => EditParams(sharpness: 60, denoise: 36, colorLock: true, resolution: target),
     };
   }
 
@@ -357,6 +341,7 @@ class EditParams {
     double? hueShift,
     double? grain,
     bool? grayscale,
+    bool? colorLock,
     String? aspectRatio,
     int? rotation,
     bool? flipH,
@@ -387,6 +372,7 @@ class EditParams {
       hueShift: (hueShift ?? this.hueShift).clamp(-180, 180),
       grain: (grain ?? this.grain).clamp(0, 100),
       grayscale: grayscale ?? this.grayscale,
+      colorLock: colorLock ?? this.colorLock,
       aspectRatio: aspectRatio ?? this.aspectRatio,
       rotation: ((rotation ?? this.rotation) % 360 + 360) % 360,
       flipH: flipH ?? this.flipH,
@@ -422,6 +408,25 @@ class EditParams {
       return v is String ? v : null;
     }
 
+    final changesAnyColor = const [
+      'exposure',
+      'brightness',
+      'contrast',
+      'saturation',
+      'vibrance',
+      'warmth',
+      'tint',
+      'highlights',
+      'shadows',
+      'clarity',
+      'vignette',
+      'fade',
+      'sepia',
+      'hueShift',
+      'grain',
+      'grayscale',
+    ].any(patch.containsKey);
+
     return base.copyWith(
       exposure: d('exposure'),
       brightness: d('brightness'),
@@ -441,6 +446,7 @@ class EditParams {
       hueShift: d('hueShift'),
       grain: d('grain'),
       grayscale: b('grayscale'),
+      colorLock: b('colorLock') ?? (changesAnyColor ? false : base.colorLock),
       aspectRatio: s('aspectRatio'),
       rotation: i('rotation'),
       flipH: b('flipH'),
@@ -474,6 +480,7 @@ class EditParams {
         'hueShift': hueShift,
         'grain': grain,
         'grayscale': grayscale,
+        'colorLock': colorLock,
         'aspectRatio': aspectRatio,
         'rotation': rotation,
         'flipH': flipH,
@@ -741,10 +748,10 @@ class UpdateInfo {
 
   const UpdateInfo({
     this.hasUpdate = false,
-    this.currentVersion = '1.1.1',
-    this.currentVersionCode = 3,
-    this.latestVersion = '1.1.1',
-    this.latestVersionCode = 3,
+    this.currentVersion = '1.2.0',
+    this.currentVersionCode = 4,
+    this.latestVersion = '1.2.0',
+    this.latestVersionCode = 4,
     this.releaseNotes = '',
     this.apkUrl = '',
     this.downloadUrl = '',
@@ -753,10 +760,10 @@ class UpdateInfo {
 
   factory UpdateInfo.fromMap(Map<dynamic, dynamic> map) => UpdateInfo(
         hasUpdate: map['hasUpdate'] as bool? ?? false,
-        currentVersion: map['currentVersion'] as String? ?? '1.1.1',
-        currentVersionCode: (map['currentVersionCode'] as num?)?.toInt() ?? 3,
-        latestVersion: map['latestVersion'] as String? ?? '1.1.1',
-        latestVersionCode: (map['latestVersionCode'] as num?)?.toInt() ?? 3,
+        currentVersion: map['currentVersion'] as String? ?? '1.2.0',
+        currentVersionCode: (map['currentVersionCode'] as num?)?.toInt() ?? 4,
+        latestVersion: map['latestVersion'] as String? ?? '1.2.0',
+        latestVersionCode: (map['latestVersionCode'] as num?)?.toInt() ?? 4,
         releaseNotes: map['releaseNotes'] as String? ?? '',
         apkUrl: map['apkUrl'] as String? ?? '',
         downloadUrl: map['downloadUrl'] as String? ?? '',
@@ -769,10 +776,14 @@ class ExportResult {
   final String fileName;
   final int width;
   final int height;
+  final int inputWidth;
+  final int inputHeight;
   final int fileSizeBytes;
   final int elapsedMs;
   final String mode;
   final String presetOrNote;
+  final String engineUsed;
+  final String previewPath;
   final bool isVideo;
 
   const ExportResult({
@@ -780,10 +791,14 @@ class ExportResult {
     required this.fileName,
     required this.width,
     required this.height,
+    this.inputWidth = 0,
+    this.inputHeight = 0,
     required this.fileSizeBytes,
     required this.elapsedMs,
     required this.mode,
     required this.presetOrNote,
+    this.engineUsed = '',
+    this.previewPath = '',
     required this.isVideo,
   });
 
