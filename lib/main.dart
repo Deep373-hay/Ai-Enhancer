@@ -7,6 +7,7 @@ import 'screens/enhance_screen.dart';
 import 'screens/hub_dev_screen.dart';
 import 'screens/studio_chat_screen.dart';
 import 'services/ai_engine.dart';
+import 'services/gemini_image_service.dart';
 import 'services/native_bridge.dart';
 import 'widgets/liquid_glass.dart';
 
@@ -314,13 +315,17 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
           _media = picked;
           _lastExport = null;
           _undoStack.clear();
+          final isBigPhoto = !picked.isVideo && (picked.width >= 2400 || picked.height >= 2400);
           _params = picked.isVideo
-              ? EditParams.neutral.copyWith(resolution: ResolutionPreset.r4k, trimEndMs: picked.durationMs)
-              : EditParams.autoEnhance(_settings.aiMode, resolution: ResolutionPreset.x4);
+              ? EditParams.neutral.copyWith(resolution: ResolutionPreset.r4k, colorLock: true, trimEndMs: picked.durationMs)
+              : EditParams.autoEnhance(
+                  _settings.aiMode,
+                  resolution: isBigPhoto ? ResolutionPreset.r8k : ResolutionPreset.x4,
+                );
           if (switchTab != null) {
             _tabIndex = switchTab;
           } else if (picked.isVideo) {
-            _tabIndex = 1;
+            _tabIndex = 0;
           }
         });
         _toast('Loaded ${picked.isVideo ? "video" : "photo"} (${picked.resolutionTag})');
@@ -417,11 +422,90 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
     });
   }
 
-  Future<void> _exportCurrent() async {
+  Future<void> _exportCurrent({String prompt = '', bool fromGenerator = false}) async {
     final m = _media;
     if (m == null || _exporting) return;
 
-    // Never silently fall back to GPU when the user selected Real-ESRGAN 4× AI.
+    final activeParams = fromGenerator ? _params.copyWith(colorLock: true) : _params;
+
+    // Optional Gemini native image-to-image generation followed by 4K/8K/16K pixel boost
+    if (!m.isVideo && _settings.enhancerEngine == 'gemini_gen') {
+      if (_settings.geminiApiKey.trim().isEmpty) {
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: const Color(0xFF10131F),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            title: const Text(
+              'Gemini API Key Needed',
+              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
+            ),
+            content: const Text(
+              'To regenerate photos with Gemini Image AI (like the Gemini app), add your Gemini API key in Hub & Dev.\n\nOr run free offline Real-ESRGAN AI + Luma HD right now.',
+              style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.45),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'offline'),
+                child: const Text('Use Real-ESRGAN Offline', style: TextStyle(color: Color(0xFF34D399))),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFA78BFA),
+                  foregroundColor: const Color(0xFF05050B),
+                ),
+                onPressed: () => Navigator.pop(ctx, 'hub'),
+                child: const Text('Open Hub & Dev', style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ],
+          ),
+        );
+        if (choice == 'hub') {
+          setState(() => _tabIndex = 2);
+        } else if (choice == 'offline') {
+          await _startExportJob(
+            m,
+            _settings.copyWith(enhancerEngine: _modelStatus.ready ? 'ai' : 'fast_gpu'),
+            paramsOverride: activeParams,
+          );
+        }
+        return;
+      }
+
+      setState(() {
+        _exporting = true;
+        _exportProgress = 0.08;
+        _exportStatus = 'Generating crisp HD photo with Gemini AI...';
+      });
+      try {
+        final gen = await GeminiImageService.generateEnhancedImage(
+          source: m,
+          apiKey: _settings.geminiApiKey,
+          userPrompt: prompt,
+        );
+        if (!mounted) return;
+        setState(() {
+          _exportProgress = 0.42;
+          _exportStatus = 'Upscaling Gemini output to ${activeParams.resolution.label}...';
+        });
+        await _startExportJob(
+          gen,
+          _settings.copyWith(enhancerEngine: _modelStatus.ready ? 'ai' : 'fast_gpu'),
+          paramsOverride: activeParams,
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _exporting = false;
+          _exportProgress = 0.0;
+          _exportStatus = '';
+        });
+        _toast(e.toString().replaceFirst('Exception: ', ''));
+      }
+      return;
+    }
+
+    // Never silently fall back to GPU when the user selected Real-ESRGAN AI.
     if (!m.isVideo && _settings.enhancerEngine == 'ai' && !_modelStatus.ready) {
       final choice = await showDialog<String>(
         context: context,
@@ -429,11 +513,11 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
           backgroundColor: const Color(0xFF10131F),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
           title: const Text(
-            'Real-ESRGAN 4× Model Needed',
+            'Real-ESRGAN AI Model Needed',
             style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
           ),
           content: const Text(
-            'Download the one-time ~4.7 MB Real-ESRGAN 4× ONNX model (saved permanently in app storage) for true Pixelcut-style 2× / 4× AI upscaling with zero color change.\n\nOr run Fast 2-Pass GPU super-resolution right now without downloading.',
+            'Download the one-time ~4.7 MB Real-ESRGAN 4× ONNX model (saved permanently in app storage) for neural detail restoration with zero color shift.\n\nOr run Fast 2-Pass GPU super-resolution right now without downloading.',
             style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.45),
           ),
           actions: [
@@ -457,28 +541,37 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
         return;
       }
       if (choice == 'gpu') {
-        await _startExportJob(m, _settings.copyWith(enhancerEngine: 'fast_gpu'));
+        await _startExportJob(
+          m,
+          _settings.copyWith(enhancerEngine: 'fast_gpu'),
+          paramsOverride: activeParams,
+        );
       }
       return;
     }
 
-    await _startExportJob(m, _settings);
+    await _startExportJob(m, _settings, paramsOverride: activeParams);
   }
 
-  Future<void> _startExportJob(MediaAsset m, AppSettings effectiveSettings) async {
+  Future<void> _startExportJob(
+    MediaAsset m,
+    AppSettings effectiveSettings, {
+    EditParams? paramsOverride,
+  }) async {
+    final p = paramsOverride ?? _params;
     setState(() {
       _exporting = true;
-      _exportProgress = 0.03;
+      _exportProgress = 0.04;
       _exportStatus = m.isVideo
-          ? 'Starting background BT.709 video pipeline...'
-          : 'Starting ${_params.resolution.label} (${_params.colorLock ? "Color Lock" : "Custom Color"}) pipeline...';
+          ? 'Starting 2-Pass GPU ${p.resolution.label} video pipeline...'
+          : 'Generating ${p.resolution.label} HD image...';
     });
 
     try {
       await NativeBridge.startEnhancementJob(
         kind: m.isVideo ? 'video' : 'photo',
         paths: [m.path],
-        params: _params,
+        params: p,
         settings: effectiveSettings,
       );
     } catch (e) {
@@ -487,7 +580,7 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
         _exporting = false;
         _exportStatus = '';
       });
-      _toast('Could not start background export: $e');
+      _toast('Could not start background job: $e');
     }
   }
 
@@ -748,9 +841,10 @@ class _AiEnhancerShellState extends State<AiEnhancerShell> with WidgetsBindingOb
         onDownloadModel: _downloadAiModel,
         onCancelModelDownload: () => NativeBridge.cancelAiModelDownload(),
         onPickPhoto: () => _pickMedia('image', switchTab: 0),
+        onPickVideo: () => _pickMedia('video', switchTab: 0),
         onPickBatchPhotos: _pickBatchAndEnhance,
         onTryDemo: _tryDemoPhoto,
-        onExport: _exportCurrent,
+        onGenerate: (prompt) => _exportCurrent(prompt: prompt, fromGenerator: true),
         onCancelExport: () => NativeBridge.cancelEnhancementJob(),
         onSendToStudio: () => setState(() => _tabIndex = 1),
         onShareExport: (r) => NativeBridge.shareUri(

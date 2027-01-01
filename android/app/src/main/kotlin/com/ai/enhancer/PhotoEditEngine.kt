@@ -141,22 +141,18 @@ object PhotoEditEngine {
             else -> computeTargetDims(src.width, src.height, max(src.width, src.height))
         }
 
-        val previewFile = File(context.cacheDir, "last_enhanced_preview.jpg")
+        // Unique timestamped preview file prevents stale Flutter image cache
+        cleanupOldPreviews(context)
+        val previewFile = File(context.cacheDir, "gen_preview_${System.currentTimeMillis()}.jpg")
         val modelReady = OnnxRealEsrganEngine.isModelReady(context)
         val useRealAi = engineChoice == "ai" && modelReady
 
-        // ULTRA-CLEAN PIXELCUT-STYLE FAST PATH:
-        // True full-res strip-streamed Real-ESRGAN 2x / 4x directly to JPEG with ZERO color edits!
-        if (useRealAi && !hasColorEdits && watermarkText.isEmpty() && (resPreset == "2x" || resPreset == "4x")) {
+        // Fast exact path ONLY for small/mid-res images (<= 1080px long edge) so huge 16MP photos
+        // never stall for 1,200+ CPU tiles!
+        if (useRealAi && !hasColorEdits && watermarkText.isEmpty() &&
+            (resPreset == "2x" || resPreset == "4x") && max(src.width, src.height) <= 1080
+        ) {
             val factor = if (resPreset == "2x") 2 else 4
-            // Only scale down if factor * source would exceed JPEG 16K limit (15360px)
-            if (max(src.width, src.height) * factor > maxSideHardCap) {
-                val safeLong = maxSideHardCap / factor
-                val (sw, sh) = computeTargetDims(src.width, src.height, safeLong)
-                val scaled = Bitmap.createScaledBitmap(src, sw, sh, true)
-                if (scaled !== src) src.recycle()
-                src = scaled
-            }
             val fileName = "AiEnhancer_${factor}X_REALESRGAN_${System.currentTimeMillis()}.jpg"
             var outDims = dstW to dstH
             val (savedUri, fileSize) = writeToMediaStore(context, fileName, "image/jpeg") { out ->
@@ -175,7 +171,7 @@ object PhotoEditEngine {
             }
             src.recycle()
             val elapsed = System.currentTimeMillis() - startMs
-            onProgress(1.0, "Saved ${outDims.first}×${outDims.second} (${factor}× AI • Original Colors)!")
+            onProgress(1.0, "Generated ${outDims.first}×${outDims.second} (${factor}× AI)!")
             return PhotoResult(
                 savedUri = savedUri,
                 fileName = fileName,
@@ -192,36 +188,72 @@ object PhotoEditEngine {
             )
         }
 
-        // General path: AI 4x (for 8K/16K/color edits) OR 2-Pass GPU Super-Res Shader
+        // Keep an exact-color reference bitmap (capped <= 3600px) so Real-ESRGAN restores sharp
+        // edges while preserving 100% authentic original colors and true texture!
+        val modeBoost = when (aiMode) {
+            "helium" -> 1.25f
+            "argon" -> 1.0f
+            else -> 0.78f
+        }
+        val origLong = max(src.width, src.height)
+        val masterMaxLong = when (aiMode) {
+            "helium" -> 3840
+            "argon" -> 3600
+            else -> 3200
+        }
+        var refBmp: Bitmap? = null
+
         val usedAi = useRealAi
         if (usedAi) {
-            // Never crush input down to 800px — allow full neural base up to 4096px (4x of 1024px)
-            // when streaming up to 8K/16K or applying custom Studio edits!
-            val aiCap = min(max(dstW, dstH), if (aiMode == "helium") 4096 else 3584)
-            onProgress(0.08, "Running Real-ESRGAN 4× AI (${tileSize}px tiles)...")
+            // For soft high-MP phone photos (e.g. 3766x4247), scale restoration base gently so lens blur
+            // shrinks into Real-ESRGAN's 3x3 receptive field AND inference finishes in ~10-20s!
+            val restoreBaseLong = when (aiMode) {
+                "helium" -> 1080
+                "argon" -> 960
+                else -> 800
+            }
+            var aiInput = src
+            var ownAiInput = false
+            if (origLong > restoreBaseLong) {
+                val (rw, rh) = computeTargetDims(src.width, src.height, min(masterMaxLong, origLong))
+                refBmp = if (rw == src.width && rh == src.height) {
+                    src.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    Bitmap.createScaledBitmap(src, rw, rh, true)
+                }
+                val (bw, bh) = computeTargetDims(src.width, src.height, restoreBaseLong)
+                aiInput = Bitmap.createScaledBitmap(src, bw, bh, true)
+                ownAiInput = true
+            } else {
+                val (rw, rh) = computeTargetDims(src.width, src.height, min(masterMaxLong, origLong * 4))
+                refBmp = Bitmap.createScaledBitmap(src, rw, rh, true)
+            }
+
+            onProgress(0.08, "Generating Real-ESRGAN AI detail (${aiInput.width}×${aiInput.height} base)...")
             val aiBmp = OnnxRealEsrganEngine.upscaleBitmap4x(
                 context = context,
-                input = src,
+                input = aiInput,
                 tileSizeRequested = tileSize,
                 tileOverlap = 8,
-                maxOutputLongEdge = aiCap,
+                maxOutputLongEdge = if (origLong > restoreBaseLong) min(masterMaxLong, restoreBaseLong * 4) else min(4096, max(dstW, dstH)),
                 cancelFlag = cancelFlag
             ) { p, msg ->
-                onProgress(0.08 + p * 0.34, msg)
+                onProgress(0.08 + p * 0.36, msg)
             }
+            if (ownAiInput && aiInput !== src) aiInput.recycle()
             if (aiBmp !== src) src.recycle()
             src = aiBmp
         } else {
-            val gpuLong = min(max(dstW, dstH), 4096)
+            val gpuLong = min(max(dstW, dstH), 4096).coerceAtLeast(min(origLong, 4096))
             val (gpuW, gpuH) = computeTargetDims(src.width, src.height, gpuLong)
-            if (max(gpuW, gpuH) > max(src.width, src.height) || gpuLong >= 1280) {
-                onProgress(0.12, "Running 2-pass GPU super-resolution shader...")
-                val sharpIn = (((params["sharpness"] as? Number)?.toFloat() ?: 48f) / 100f).coerceIn(0.25f, 1.0f)
-                val deblockIn = (((params["denoise"] as? Number)?.toFloat() ?: 28f) / 100f).coerceIn(0.15f, 0.85f)
+            if (max(gpuW, gpuH) >= origLong || gpuLong >= 1280) {
+                onProgress(0.14, "Running 2-pass GPU super-resolution shader...")
+                val sharpIn = (((params["sharpness"] as? Number)?.toFloat() ?: 58f) / 100f).coerceIn(0.35f, 1.1f)
+                val deblockIn = (((params["denoise"] as? Number)?.toFloat() ?: 26f) / 100f).coerceIn(0.12f, 0.75f)
                 val lineIn = when (aiMode) {
-                    "helium" -> 0.56f
-                    "argon" -> 0.44f
-                    else -> 0.32f
+                    "helium" -> 0.62f
+                    "argon" -> 0.48f
+                    else -> 0.34f
                 }
                 val gpuBmp = GpuSuperResShader.upscaleBitmap(src, gpuW, gpuH, sharpIn, deblockIn, lineIn)
                 if (gpuBmp !== src) src.recycle()
@@ -230,60 +262,83 @@ object PhotoEditEngine {
         }
 
         if (cancelFlag?.get() == true) {
+            refBmp?.recycle()
             src.recycle()
             throw InterruptedException("Enhancement cancelled")
         }
 
-        // Save genuine enhanced Before/After preview JPEG (before 8K/16K strip streaming)
-        if (!hasColorEdits) {
-            savePreviewBitmap(src, previewFile)
+        // Fuse AI-restored sharp structure with original true pixels & lock exact original colors
+        var srcW = src.width
+        var srcH = src.height
+        if (srcW * srcH > 16_000_000) {
+            val s = sqrt(16_000_000.0 / (srcW.toDouble() * srcH.toDouble()))
+            val nw = max(64, (srcW * s).roundToInt())
+            val nh = max(64, (srcH * s).roundToInt())
+            val shrunk = Bitmap.createScaledBitmap(src, nw, nh, true)
+            if (shrunk !== src) src.recycle()
+            src = shrunk
+            srcW = src.width
+            srcH = src.height
         }
-
-        val srcW = src.width
-        val srcH = src.height
         val srcPixels = IntArray(srcW * srcH)
         src.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
         src.recycle()
 
-        val modeBoost = when (aiMode) {
-            "helium" -> 1.15f
-            "argon" -> 1.0f
-            else -> 0.8f
+        if (usedAi && refBmp != null) {
+            onProgress(0.45, "Fusing high-frequency detail & locking original colors...")
+            val alignedRef = if (refBmp.width == srcW && refBmp.height == srcH) {
+                refBmp
+            } else {
+                Bitmap.createScaledBitmap(refBmp, srcW, srcH, true).also { refBmp.recycle() }
+            }
+            val refPixels = IntArray(srcW * srcH)
+            alignedRef.getPixels(refPixels, 0, srcW, 0, 0, srcW, srcH)
+            alignedRef.recycle()
+            val keepOrigWeight = if (origLong > 1400) 0.34f else 0.14f
+            fuseDetailAndLockColor(srcPixels, refPixels, srcW, srcH, keepOrigWeight)
+        } else {
+            refBmp?.recycle()
         }
 
+        // Always apply crisp Luma-Only multi-scale detail restoration (ZERO hue/saturation shift!)
+        val fineBase = if (usedAi) 0.42f else (sharpness.coerceAtLeast(0.48f) * 0.78f)
+        val microBase = if (usedAi) 0.24f else 0.34f
+        val userScale = if (sharpness > 0.05f) (0.65f + sharpness * 0.7f) else 1.0f
+        onProgress(0.48, "Enhancing edge crispness & micro-detail...")
+        applyLumaDetailRestore(
+            srcPixels, srcW, srcH,
+            fineAmount = (fineBase * modeBoost * userScale).coerceIn(0.22f, 1.15f),
+            microAmount = (microBase * modeBoost).coerceIn(0.14f, 0.58f)
+        )
+
         if (!usedAi && !colorLock) {
-            val effectiveDenoise = (denoise * modeBoost).coerceIn(0f, 0.85f)
-            if (effectiveDenoise > 0.08f && srcW * srcH <= 4_500_000) {
-                onProgress(0.42, "Refining micro-edges & denoising...")
-                applyEdgeAwareDenoise(srcPixels, srcW, srcH, effectiveDenoise, passes = 1)
+            val effectiveDenoise = (denoise * modeBoost).coerceIn(0f, 0.8f)
+            if (effectiveDenoise > 0.12f && srcW * srcH <= 4_500_000) {
+                applyEdgeAwareDenoise(srcPixels, srcW, srcH, effectiveDenoise * 0.65f, passes = 1)
             }
         }
 
         val effectiveClarity = if (colorLock) 0f else (clarity * modeBoost).coerceIn(-0.5f, 1.0f)
         if (abs(effectiveClarity) > 0.05f && srcW * srcH <= 9_000_000) {
-            applyLocalClarity(srcPixels, srcW, srcH, effectiveClarity * (if (usedAi) 0.35f else 0.55f))
+            applyLocalClarity(srcPixels, srcW, srcH, effectiveClarity * (if (usedAi) 0.32f else 0.5f))
         }
 
-        val effectiveSharp = if (colorLock || usedAi) 0f else (sharpness * modeBoost).coerceIn(0f, 1.2f)
-        if (effectiveSharp > 0.05f && srcW * srcH <= 9_000_000) {
-            applyUnsharpMask(srcPixels, srcW, srcH, amount = effectiveSharp * 0.55f)
-        }
-
-        // STRICT COLOR LOCK: only grade pixels when user explicitly changed color sliders!
+        // STRICT COLOR LOCK: only grade pixels when user explicitly changed color sliders in AI Studio!
         if (hasColorEdits) {
-            onProgress(0.48, "Grading color & dynamic range...")
+            onProgress(0.50, "Grading color & dynamic range...")
             applyColorGrading(
                 srcPixels, srcW, srcH,
                 exposure, brightness, contrast, saturation, vibrance,
                 warmth, tint, highlights, shadows, fade, sepia, grayscale, hueShift
             )
-            // Save color-graded preview when Studio edits are applied
-            val prevBmp = Bitmap.createBitmap(srcW, srcH, Bitmap.Config.ARGB_8888).apply {
-                setPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
-            }
-            savePreviewBitmap(prevBmp, previewFile)
-            prevBmp.recycle()
         }
+
+        // Save crisp real enhanced preview JPEG (unique filename, max 2560px)
+        val prevBmp = Bitmap.createBitmap(srcW, srcH, Bitmap.Config.ARGB_8888).apply {
+            setPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+        }
+        savePreviewBitmap(prevBmp, previewFile)
+        prevBmp.recycle()
 
         var wmBitmap: Bitmap? = null
         var wmDstX = 0
@@ -303,8 +358,8 @@ object PhotoEditEngine {
         wmBitmap?.recycle()
 
         val useCubic = aiMode != "neon"
-        val tag = if (usedAi) "REALESRGAN" else "GPU2PASS"
-        val engineLabel = if (usedAi) "Real-ESRGAN 4× AI" else "2-Pass GPU Super-Res"
+        val tag = if (usedAi) "REALESRGAN_HD" else "GPU2PASS_HD"
+        val engineLabel = if (usedAi) "Real-ESRGAN + Luma HD" else "2-Pass GPU + Luma HD"
         val fileName = "AiEnhancer_${resPreset.uppercase()}_${tag}_${System.currentTimeMillis()}.jpg"
         onProgress(0.52, "Streaming ${dstW}×${dstH} ${resPreset.uppercase()} JPEG...")
 
@@ -324,7 +379,8 @@ object PhotoEditEngine {
             val hasVignette = vignette > 0.01f
             val hasGrain = grain > 0.01f
             val grainAmp = grain * 18f
-            val microSharp = if (dstW >= 3840 && effectiveSharp > 0.1f) effectiveSharp * 0.18f else 0f
+            // Inline luma-only CAS edge crispness when streaming above master resolution (4K/8K/16K)
+            val microSharp = if (dstW > srcW && dstW >= 3200) (0.28f * modeBoost).coerceIn(0.18f, 0.42f) else 0f
 
             var seed = 0x5A3C91F7
 
@@ -460,19 +516,25 @@ object PhotoEditEngine {
                         }
                     }
 
-                    // Optional subtle micro-sharpen inside 16-row strip for crisp 8K/16K edges
-                    if (microSharp > 0f && r > 0 && r < validRows - 1) {
+                    // Inline luma-only edge boost inside 16-row strip so 4K/8K/16K stays razor-sharp with 0% color shift
+                    if (microSharp > 0f) {
                         for (x in 1 until dstW - 1) {
                             val idx = rowOff + x
                             val c = stripBuffer[idx]
                             val l = stripBuffer[idx - 1]
                             val rt = stripBuffer[idx + 1]
-                            val cr = ((c ushr 16) and 0xFF)
-                            val cg = ((c ushr 8) and 0xFF)
-                            val cb = (c and 0xFF)
-                            val nr = (cr + ((cr - (((l ushr 16) and 0xFF) + ((rt ushr 16) and 0xFF)) * 0.5f) * microSharp)).roundToInt().coerceIn(0, 255)
-                            val ng = (cg + ((cg - (((l ushr 8) and 0xFF) + ((rt ushr 8) and 0xFF)) * 0.5f) * microSharp)).roundToInt().coerceIn(0, 255)
-                            val nb = (cb + ((cb - ((l and 0xFF) + (rt and 0xFF)) * 0.5f) * microSharp)).roundToInt().coerceIn(0, 255)
+                            val cr = (c ushr 16) and 0xFF
+                            val cg = (c ushr 8) and 0xFF
+                            val cb = c and 0xFF
+                            val lc = (cr * 54 + cg * 183 + cb * 19) ushr 8
+                            val ll = (((l ushr 16) and 0xFF) * 54 + ((l ushr 8) and 0xFF) * 183 + (l and 0xFF) * 19) ushr 8
+                            val lr = (((rt ushr 16) and 0xFF) * 54 + ((rt ushr 8) and 0xFF) * 183 + (rt and 0xFF) * 19) ushr 8
+                            val diff = lc - ((ll + lr) ushr 1)
+                            if (abs(diff) < 3) continue
+                            val dy = (diff * microSharp).roundToInt().coerceIn(-18, 18)
+                            val nr = (cr + dy).coerceIn(0, 255)
+                            val ng = (cg + dy).coerceIn(0, 255)
+                            val nb = (cb + dy).coerceIn(0, 255)
                             stripBuffer[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                         }
                     }
@@ -501,15 +563,15 @@ object PhotoEditEngine {
                 encoder.writeStrip(stripBuffer, validRows)
                 y += 16
                 if ((y / 16) % 8 == 0 || y >= dstH) {
-                    val pct = 0.42 + 0.56 * (min(y, dstH).toDouble() / dstH.toDouble())
-                    onProgress(pct.coerceIn(0.42, 0.98), "Encoding ${resPreset.uppercase()} strip ${min(y, dstH)}/$dstH px...")
+                    val pct = 0.52 + 0.46 * (min(y, dstH).toDouble() / dstH.toDouble())
+                    onProgress(pct.coerceIn(0.52, 0.98), "Generating ${resPreset.uppercase()} ${min(y, dstH)}/$dstH px...")
                 }
             }
             encoder.finish()
         }
 
         val elapsed = System.currentTimeMillis() - startMs
-        onProgress(1.0, "Saved ${dstW}×${dstH} ${resPreset.uppercase()} to Gallery!")
+        onProgress(1.0, "Generated ${dstW}×${dstH} ${resPreset.uppercase()}!")
         return PhotoResult(
             savedUri = savedUri,
             fileName = fileName,
@@ -526,9 +588,159 @@ object PhotoEditEngine {
         )
     }
 
+    private fun cleanupOldPreviews(context: Context) {
+        try {
+            val files = context.cacheDir.listFiles() ?: return
+            for (f in files) {
+                if (f.name.startsWith("gen_preview_") || f.name == "last_enhanced_preview.jpg") {
+                    f.delete()
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Fuses Real-ESRGAN's crisp denoised structure with genuine original high-frequency texture,
+     * then locks global brightness & chroma back to the original reference (0% color drift).
+     */
+    private fun fuseDetailAndLockColor(
+        aiPx: IntArray,
+        refPx: IntArray,
+        w: Int,
+        h: Int,
+        keepOrigWeight: Float
+    ) {
+        val total = (w * h).toLong().coerceAtLeast(1L)
+        var sumAiR = 0L; var sumAiG = 0L; var sumAiB = 0L
+        var sumRefR = 0L; var sumRefG = 0L; var sumRefB = 0L
+        var step = 1
+        while ((total / step) > 250_000L) step *= 2
+        var samples = 0L
+        var i = 0
+        while (i < aiPx.size) {
+            val a = aiPx[i]
+            val r = refPx[i]
+            sumAiR += (a ushr 16) and 0xFF
+            sumAiG += (a ushr 8) and 0xFF
+            sumAiB += a and 0xFF
+            sumRefR += (r ushr 16) and 0xFF
+            sumRefG += (r ushr 8) and 0xFF
+            sumRefB += r and 0xFF
+            samples++
+            i += step
+        }
+        val n = max(1L, samples).toFloat()
+        val biasR = ((sumRefR - sumAiR) / n).coerceIn(-18f, 18f)
+        val biasG = ((sumRefG - sumAiG) / n).coerceIn(-18f, 18f)
+        val biasB = ((sumRefB - sumAiB) / n).coerceIn(-18f, 18f)
+
+        val wOrig = keepOrigWeight.coerceIn(0.05f, 0.45f)
+        val wAi = 1f - wOrig
+        for (idx in aiPx.indices) {
+            val a = aiPx[idx]
+            val r = refPx[idx]
+            val ar = (((a ushr 16) and 0xFF) + biasR).coerceIn(0f, 255f)
+            val ag = (((a ushr 8) and 0xFF) + biasG).coerceIn(0f, 255f)
+            val ab = ((a and 0xFF) + biasB).coerceIn(0f, 255f)
+
+            val rr = ((r ushr 16) and 0xFF).toFloat()
+            val rg = ((r ushr 8) and 0xFF).toFloat()
+            val rb = (r and 0xFF).toFloat()
+
+            // Blend AI sharpness with authentic original pixel detail
+            val lumAi = 0.2126f * ar + 0.7152f * ag + 0.0722f * ab
+            val lumRef = 0.2126f * rr + 0.7152f * rg + 0.0722f * rb
+            val lumMix = lumAi * wAi + lumRef * wOrig
+
+            // Lock chroma tightly to original so skin tone, sky, and clothes never shift color
+            val refDr = rr - lumRef
+            val refDg = rg - lumRef
+            val refDb = rb - lumRef
+            val outR = (lumMix + refDr).roundToInt().coerceIn(0, 255)
+            val outG = (lumMix + refDg).roundToInt().coerceIn(0, 255)
+            val outB = (lumMix + refDb).roundToInt().coerceIn(0, 255)
+            aiPx[idx] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+        }
+    }
+
+    /**
+     * Multi-scale BT.709 Luma-Only detail restoration:
+     * - Fine radius-1 unsharp mask brings back hair strands, eyelashes & fabric texture.
+     * - Medium radius-3 local micro-contrast removes camera haze/softness without touching colors.
+     */
+    private fun applyLumaDetailRestore(
+        px: IntArray,
+        w: Int,
+        h: Int,
+        fineAmount: Float,
+        microAmount: Float
+    ) {
+        val len = px.size
+        val lum = IntArray(len)
+        for (i in 0 until len) {
+            val c = px[i]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            lum[i] = (r * 54 + g * 183 + b * 19) ushr 8
+        }
+        val blur1 = IntArray(len)
+        val blur3 = IntArray(len)
+        val tmp = IntArray(len)
+        boxBlurLuma(lum, blur1, tmp, w, h, radius = 1)
+        boxBlurLuma(lum, blur3, tmp, w, h, radius = 3)
+
+        for (i in 0 until len) {
+            val y = lum[i]
+            val dFine = y - blur1[i]
+            val dMicro = y - blur3[i]
+            // Noise coring suppresses flat ISO grain while keeping real edges crisp
+            val fine = if (abs(dFine) <= 2) 0f else dFine * fineAmount
+            val micro = if (abs(dMicro) <= 2) 0f else dMicro * microAmount
+            val dy = (fine + micro).roundToInt().coerceIn(-30, 30)
+            if (dy == 0) continue
+            val c = px[i]
+            val nr = (((c ushr 16) and 0xFF) + dy).coerceIn(0, 255)
+            val ng = (((c ushr 8) and 0xFF) + dy).coerceIn(0, 255)
+            val nb = ((c and 0xFF) + dy).coerceIn(0, 255)
+            px[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+        }
+    }
+
+    private fun boxBlurLuma(src: IntArray, dst: IntArray, tmp: IntArray, w: Int, h: Int, radius: Int) {
+        val denom = radius * 2 + 1
+        // Horizontal sliding-window sum for O(w*h) speed
+        for (y in 0 until h) {
+            val yo = y * w
+            var sum = 0
+            for (k in -radius..radius) {
+                sum += src[yo + k.coerceIn(0, w - 1)]
+            }
+            for (x in 0 until w) {
+                tmp[yo + x] = sum / denom
+                val removeX = (x - radius).coerceIn(0, w - 1)
+                val addX = (x + radius + 1).coerceIn(0, w - 1)
+                sum += src[yo + addX] - src[yo + removeX]
+            }
+        }
+        // Vertical sliding-window sum
+        for (x in 0 until w) {
+            var sum = 0
+            for (k in -radius..radius) {
+                sum += tmp[k.coerceIn(0, h - 1) * w + x]
+            }
+            for (y in 0 until h) {
+                dst[y * w + x] = sum / denom
+                val removeY = (y - radius).coerceIn(0, h - 1)
+                val addY = (y + radius + 1).coerceIn(0, h - 1)
+                sum += tmp[addY * w + x] - tmp[removeY * w + x]
+            }
+        }
+    }
+
     private fun savePreviewBitmap(bmp: Bitmap, dest: File) {
         try {
-            val scale = min(1.0, 2048.0 / max(bmp.width, bmp.height).toDouble())
+            val scale = min(1.0, 2560.0 / max(bmp.width, bmp.height).toDouble())
             val out = if (scale < 1.0) {
                 Bitmap.createScaledBitmap(
                     bmp,

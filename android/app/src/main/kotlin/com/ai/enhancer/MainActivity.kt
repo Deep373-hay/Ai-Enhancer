@@ -442,6 +442,8 @@ class MainActivity : FlutterFragmentActivity() {
             "getVisionThumbnailBase64" -> {
                 val path = call.argument<String>("path") ?: ""
                 val isVideo = call.argument<Boolean>("isVideo") ?: false
+                val reqMaxSide = (call.argument<Number>("maxSide")?.toInt() ?: 512).coerceIn(256, 1600)
+                val reqQuality = (call.argument<Number>("quality")?.toInt() ?: 72).coerceIn(50, 95)
                 executor.execute {
                     try {
                         val bmp = if (isVideo) {
@@ -456,20 +458,19 @@ class MainActivity : FlutterFragmentActivity() {
                             val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                             BitmapFactory.decodeFile(path, b)
                             var sample = 1
-                            while (maxOf(b.outWidth / sample, b.outHeight / sample) > 768) sample *= 2
+                            while (maxOf(b.outWidth / sample, b.outHeight / sample) > reqMaxSide * 2) sample *= 2
                             BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
                         }
                         if (bmp == null) {
                             mainHandler.post { result.success(null) }
                             return@execute
                         }
-                        val maxSide = 512
-                        val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
+                        val scale = minOf(1f, reqMaxSide.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
                         val scaled = if (scale < 1f) {
                             Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
                         } else bmp
                         val baos = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, reqQuality, baos)
                         if (scaled !== bmp) scaled.recycle()
                         bmp.recycle()
                         val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
@@ -620,9 +621,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun copyUriToCacheAndInspect(uri: Uri, hintMime: String?): Map<String, Any> {
         val cr = contentResolver
-        val mime = cr.getType(uri) ?: hintMime ?: "image/jpeg"
-        val isVideo = mime.startsWith("video/")
-        var displayName = if (isVideo) "video.mp4" else "photo.jpg"
+        val rawMime = cr.getType(uri) ?: hintMime ?: ""
+        var displayName = "media"
         try {
             cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
@@ -631,6 +631,17 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         } catch (_: Exception) {}
+        val lowerName = displayName.lowercase()
+        val isVideoExt = lowerName.endsWith(".mp4") || lowerName.endsWith(".mov") ||
+            lowerName.endsWith(".mkv") || lowerName.endsWith(".webm") ||
+            lowerName.endsWith(".3gp") || lowerName.endsWith(".m4v") || lowerName.endsWith(".avi")
+        val isVideo = rawMime.startsWith("video/") || isVideoExt
+        val mime = when {
+            rawMime.startsWith("video/") || rawMime.startsWith("image/") -> rawMime
+            isVideo -> "video/mp4"
+            else -> "image/jpeg"
+        }
+        if (displayName == "media") displayName = if (isVideo) "video.mp4" else "photo.jpg"
 
         val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val ext = if (safeName.contains('.')) "" else if (isVideo) ".mp4" else ".jpg"

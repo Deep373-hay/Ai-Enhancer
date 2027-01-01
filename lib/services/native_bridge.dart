@@ -136,11 +136,29 @@ class NativeBridge {
     return {'launched': false, 'needsPermission': false};
   }
 
-  static Future<String?> getVisionThumbnailBase64(String path, bool isVideo) async {
+  static Future<MediaAsset?> saveBytesToCache(Uint8List bytes, String name) async {
+    try {
+      final res = await _ch.invokeMethod<dynamic>('saveBytesToCache', {
+        'bytes': bytes,
+        'name': name,
+      });
+      if (res is Map) return MediaAsset.fromMap(res);
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<String?> getVisionThumbnailBase64(
+    String path,
+    bool isVideo, {
+    int maxSide = 512,
+    int quality = 72,
+  }) async {
     try {
       return await _ch.invokeMethod<String>('getVisionThumbnailBase64', {
         'path': path,
         'isVideo': isVideo,
+        'maxSide': maxSide,
+        'quality': quality,
       });
     } catch (_) {
       return null;

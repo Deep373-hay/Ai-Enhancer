@@ -2,6 +2,7 @@ import 'package:ai_enhancer/main.dart';
 import 'package:ai_enhancer/models/edit_models.dart';
 import 'package:ai_enhancer/services/ai_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   test('AI Modes map properly for Neon, Argon, and Helium', () {
@@ -129,19 +130,24 @@ void main() {
     expect(r.editPatch['vibrance'], isNull);
   });
 
-  testWidgets('AiEnhancerApp builds and shows Enhance, COLOR LOCK, 2x/4x/8K/16K & Hub & Dev', (tester) async {
+  testWidgets('AiEnhancerApp builds and shows Gemini-style Enhance Generator, Video & Hub & Dev', (tester) async {
     await tester.pumpWidget(const AiEnhancerApp());
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Ai Enhancer'), findsOneWidget);
     expect(find.text('Enhance'), findsOneWidget);
     expect(find.text('AI Studio'), findsOneWidget);
     expect(find.text('Hub & Dev'), findsOneWidget);
-    expect(find.text('COLOR LOCK'), findsOneWidget);
-    expect(find.text('Real-ESRGAN 4× AI'), findsOneWidget);
-    expect(find.text('Fast 2-Pass GPU'), findsOneWidget);
+    expect(find.text('HD GENERATOR'), findsOneWidget);
+    expect(find.text('Pick Photo'), findsOneWidget);
+    expect(find.text('Pick Video'), findsOneWidget);
     expect(find.text('2×'), findsOneWidget);
     expect(find.text('4×'), findsOneWidget);
+    expect(find.text('4K'), findsOneWidget);
     expect(find.text('8K'), findsOneWidget);
     expect(find.text('16K'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -450));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Real-ESRGAN AI'), findsOneWidget);
+    expect(find.text('Fast 2-Pass GPU'), findsOneWidget);
   });
 }

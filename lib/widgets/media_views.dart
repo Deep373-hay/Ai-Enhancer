@@ -230,6 +230,184 @@ class _LeftSplitClipper extends CustomClipper<Rect> {
   bool shouldReclip(covariant _LeftSplitClipper oldClipper) => oldClipper.split != split;
 }
 
+/// Full-screen pinch-to-zoom inspector (1×–10×) with clean Generated / Original toggle pills.
+class FullScreenZoomViewer extends StatefulWidget {
+  final String originalPath;
+  final String generatedPath;
+  final String title;
+  final String subtitle;
+
+  const FullScreenZoomViewer({
+    super.key,
+    required this.originalPath,
+    required this.generatedPath,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  State<FullScreenZoomViewer> createState() => _FullScreenZoomViewerState();
+}
+
+class _FullScreenZoomViewerState extends State<FullScreenZoomViewer> {
+  final TransformationController _tx = TransformationController();
+  bool _showOriginal = false;
+  double _zoom = 1.0;
+
+  @override
+  void dispose() {
+    _tx.dispose();
+    super.dispose();
+  }
+
+  void _setZoom(double z) {
+    setState(() {
+      _zoom = z;
+      _tx.value = Matrix4.identity()..scaleByDouble(z, z, 1.0, 1.0);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final activePath = _showOriginal ? widget.originalPath : widget.generatedPath;
+    final f = File(activePath);
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF04060D),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 14.5, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          widget.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.2),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // Clean tab pills (no wipe slider!)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _pill('Generated HD', !_showOriginal, const Color(0xFF34D399), () {
+                      setState(() => _showOriginal = false);
+                    }),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _pill('Original', _showOriginal, const Color(0xFF38BDF8), () {
+                      setState(() => _showOriginal = true);
+                    }),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: InteractiveViewer(
+                transformationController: _tx,
+                minScale: 1.0,
+                maxScale: 10.0,
+                onInteractionEnd: (_) {
+                  setState(() => _zoom = _tx.value.getMaxScaleOnAxis().clamp(1.0, 10.0));
+                },
+                child: Center(
+                  child: f.existsSync()
+                      ? Image.file(
+                          f,
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.high,
+                          gaplessPlayback: true,
+                        )
+                      : Image.asset('assets/sample_studio.jpg', fit: BoxFit.contain),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [1.0, 2.0, 4.0, 8.0].map((z) {
+                  final active = (_zoom - z).abs() < 0.35;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: GestureDetector(
+                      onTap: () => _setZoom(z),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(99),
+                          color: active ? const Color(0xFF00F5D4).withValues(alpha: 0.22) : Colors.white10,
+                          border: Border.all(
+                            color: active ? const Color(0xFF00F5D4) : Colors.white24,
+                          ),
+                        ),
+                        child: Text(
+                          '${z.round()}×',
+                          style: TextStyle(
+                            color: active ? const Color(0xFF00F5D4) : Colors.white70,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pill(String label, bool active, Color accent, VoidCallback onTap) => GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(99),
+            color: active ? accent.withValues(alpha: 0.22) : Colors.white10,
+            border: Border.all(color: active ? accent : Colors.white24),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active ? Colors.white : Colors.white60,
+              fontSize: 12.2,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      );
+}
+
 /// Live photo/video preview for Studio AI Chat mode.
 class LiveMediaPreview extends StatelessWidget {
   final MediaAsset? media;

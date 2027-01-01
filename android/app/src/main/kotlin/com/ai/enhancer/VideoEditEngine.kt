@@ -46,11 +46,15 @@ object VideoEditEngine {
         val fileName: String,
         val width: Int,
         val height: Int,
+        val inputWidth: Int,
+        val inputHeight: Int,
         val durationMs: Long,
         val fileSizeBytes: Long,
         val mode: String,
         val elapsedMs: Long,
-        val note: String
+        val note: String,
+        val engineUsed: String,
+        val previewPath: String
     )
 
     data class SelectedEncoder(
@@ -59,6 +63,16 @@ object VideoEditEngine {
         val isSoftware: Boolean,
         val maxW: Int,
         val maxH: Int
+    )
+
+    private data class VideoAttempt(
+        val enc: SelectedEncoder?,
+        val w: Int,
+        val h: Int,
+        val dispW: Int,
+        val dispH: Int,
+        val colorTags: Boolean,
+        val label: String
     )
 
     private fun isSoftwareCodecName(name: String): Boolean {
@@ -120,6 +134,32 @@ object VideoEditEngine {
         return biggestAny
     }
 
+    private fun findSoftwareEncoder(preferHevc: Boolean = true): SelectedEncoder? {
+        val names = if (preferHevc) {
+            listOf("c2.android.hevc.encoder", "c2.android.avc.encoder", "OMX.google.h264.encoder")
+        } else {
+            listOf("c2.android.avc.encoder", "OMX.google.h264.encoder", "c2.android.hevc.encoder")
+        }
+        try {
+            val list = MediaCodecList(MediaCodecList.ALL_CODECS)
+            for (target in names) {
+                val info = list.codecInfos.firstOrNull { it.isEncoder && it.name.equals(target, true) } ?: continue
+                val mime = info.supportedTypes.firstOrNull {
+                    it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) || it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true)
+                } ?: continue
+                val caps = try { info.getCapabilitiesForType(mime).videoCapabilities } catch (_: Exception) { null }
+                return SelectedEncoder(
+                    info.name,
+                    mime,
+                    true,
+                    caps?.supportedWidths?.upper ?: 3840,
+                    caps?.supportedHeights?.upper ?: 2160
+                )
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
     fun queryMaxEncoderSize(): Pair<Int, Int> {
         var maxW = 1920
         var maxH = 1080
@@ -177,7 +217,7 @@ object VideoEditEngine {
     ): VideoResult {
         val startWall = System.currentTimeMillis()
         val aiMode = (params["aiMode"] as? String ?: "argon").lowercase()
-        val resPreset = (params["resolution"] as? String ?: "original").lowercase()
+        val resPreset = (params["resolution"] as? String ?: "4k").lowercase()
         val mute = params["mute"] as? Boolean ?: false
         val speed = ((params["speed"] as? Number)?.toDouble() ?: 1.0).coerceIn(0.25, 3.0)
         val trimStartMs = ((params["trimStartMs"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
@@ -188,26 +228,28 @@ object VideoEditEngine {
         val info = getVideoInfo(inputPath)
         val srcW = (info["width"] as Int).coerceAtLeast(16)
         val srcH = (info["height"] as Int).coerceAtLeast(16)
-        val srcRot = info["rotation"] as Int
         val durationMs = (info["durationMs"] as Long).coerceAtLeast(1L)
         val trimEndMs = if (trimEndMsRaw in (trimStartMs + 200)..durationMs) trimEndMsRaw else durationMs
 
+        val effectiveSwap = extraRot == 90 || extraRot == 270
+        val baseW = if (effectiveSwap) srcH else srcW
+        val baseH = if (effectiveSwap) srcW else srcH
+        val baseLong = max(baseW, baseH)
         val requestedLong = when (resPreset) {
+            "2x" -> min(7680, baseLong * 2)
+            "4x" -> min(7680, baseLong * 4)
             "2k" -> 2560
             "4k" -> 3840
             "8k" -> 7680
             "16k" -> 7680
-            else -> max(srcW, srcH)
+            else -> baseLong
         }
-        val effectiveSwap = extraRot == 90 || extraRot == 270
-        val baseW = if (effectiveSwap) srcH else srcW
-        val baseH = if (effectiveSwap) srcW else srcH
-        val scale = requestedLong.toDouble() / max(baseW, baseH).toDouble()
+        val scale = requestedLong.toDouble() / baseLong.toDouble()
         var displayW = even((baseW * scale).toInt().coerceAtLeast(128))
         var displayH = even((baseH * scale).toInt().coerceAtLeast(128))
 
         val selected = selectBestEncoder(displayW, displayH)
-        val maxSide = selected?.let { max(it.maxW, it.maxH) } ?: 1920
+        val maxSide = selected?.let { max(it.maxW, it.maxH) } ?: 3840
         var note = ""
         if (max(displayW, displayH) > maxSide) {
             val s = maxSide.toDouble() / max(displayW, displayH).toDouble()
@@ -220,38 +262,89 @@ object VideoEditEngine {
             note = "Mobile video encoders cap at 8K/4K; exported at ${displayW}×${displayH}"
         }
 
-        // Portrait orientation fix: encode at landscape dimensions + -90f frame rotation + orientationHint(90)
         val isPortrait = displayH > displayW
         val encW = if (isPortrait) displayH else displayW
         val encH = if (isPortrait) displayW else displayH
         val orientationHint = if (isPortrait) 90 else 0
-        val shaderRotation = if (isPortrait) (extraRot - 90f) else extraRot.toFloat()
+        // +90f CCW puts portrait TOP onto LEFT edge; MediaMuxer orientationHint(90) CW brings LEFT back to TOP!
+        val shaderRotation = if (isPortrait) (extraRot + 90f) else extraRot.toFloat()
 
         val tempOut = File(context.cacheDir, "ai_enhancer_vid_${System.currentTimeMillis()}.mp4")
         onProgress(0.06, "Preparing 2-pass GPU BT.709 video pipeline...")
 
-        val needsShader = true // Always run 2-pass GPU super-res + BT.709 color lock for true quality upgrade
+        val attempts = ArrayList<VideoAttempt>()
+        attempts.add(VideoAttempt(selected, encW, encH, displayW, displayH, true, if (selected?.isSoftware == true) "2-Pass GPU • SW ${selected.codecName}" else "2-Pass GPU • HW BT.709"))
+        attempts.add(VideoAttempt(selected, encW, encH, displayW, displayH, false, "2-Pass GPU • Compat"))
+        val swAlt = findSoftwareEncoder(preferHevc = resPreset == "8k" || resPreset == "16k")
+        if (swAlt != null && swAlt.codecName != selected?.codecName) {
+            val sScale = min(1.0, max(swAlt.maxW, swAlt.maxH).toDouble() / max(encW, encH).toDouble())
+            val swW = even((encW * sScale).toInt().coerceAtLeast(128))
+            val swH = even((encH * sScale).toInt().coerceAtLeast(128))
+            val swDispW = if (isPortrait) swH else swW
+            val swDispH = if (isPortrait) swW else swH
+            attempts.add(VideoAttempt(swAlt, swW, swH, swDispW, swDispH, false, "2-Pass GPU • SW ${swAlt.codecName}"))
+        }
+        // Safe 1080p GPU-enhanced fallback so users still get real sharpening instead of unenhanced remux
+        if (max(encW, encH) > 1920) {
+            val s1080 = 1920.0 / max(encW, encH).toDouble()
+            val fW = even((encW * s1080).toInt().coerceAtLeast(128))
+            val fH = even((encH * s1080).toInt().coerceAtLeast(128))
+            val fDispW = if (isPortrait) fH else fW
+            val fDispH = if (isPortrait) fW else fH
+            attempts.add(VideoAttempt(null, fW, fH, fDispW, fDispH, false, "2-Pass GPU • 1080p Safe"))
+        }
+
         var finalNote = note
-        try {
-            transcodeWithTwoPassGpu(
-                inputPath, tempOut.absolutePath,
-                srcW, srcH, encW, encH, srcRot, shaderRotation, orientationHint, flipH,
-                trimStartMs, trimEndMs, speed, mute, params, aiMode, selected, cancelFlag, onProgress
-            )
-        } catch (e: InterruptedException) {
-            try { if (tempOut.exists()) tempOut.delete() } catch (_: Exception) {}
-            throw e
-        } catch (e: Exception) {
-            // Safe fallback: fast trim/mute remux so user never hits a dead end
+        var finalW = displayW
+        var finalH = displayH
+        var engineUsed = "2-Pass GPU Super-Res"
+        var succeeded = false
+        var lastErr: Exception? = null
+
+        for ((idx, a) in attempts.withIndex()) {
+            try {
+                if (tempOut.exists()) tempOut.delete()
+                if (idx > 0) {
+                    onProgress(0.08, "Retrying video encoder (${a.label})...")
+                }
+                transcodeWithTwoPassGpu(
+                    inputPath, tempOut.absolutePath,
+                    srcW, srcH, a.w, a.h, shaderRotation, orientationHint, flipH,
+                    trimStartMs, trimEndMs, speed, mute, params, aiMode, a.enc, a.colorTags,
+                    cancelFlag, onProgress
+                )
+                finalW = a.dispW
+                finalH = a.dispH
+                engineUsed = a.label
+                if (idx > 0) {
+                    finalNote = "Exported via ${a.label} (${finalW}×${finalH})"
+                }
+                succeeded = true
+                break
+            } catch (e: InterruptedException) {
+                try { if (tempOut.exists()) tempOut.delete() } catch (_: Exception) {}
+                throw e
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+
+        if (!succeeded) {
             try {
                 if (tempOut.exists()) tempOut.delete()
                 onProgress(0.55, "Switching to safe fast-remux mode...")
                 remuxVideoFast(inputPath, tempOut.absolutePath, trimStartMs, trimEndMs, mute, cancelFlag)
-                finalNote = "Safe remux applied (codec fallback: ${e.message ?: "unsupported profile"})"
+                finalW = srcW
+                finalH = srcH
+                engineUsed = "Safe Remux (Original Video)"
+                finalNote = "Encoder fallback (${lastErr?.message ?: "unsupported codec"}) — original track copied."
             } catch (e2: Exception) {
                 throw IllegalStateException("Video export failed: ${e2.message}", e2)
             }
         }
+
+        // Extract real poster frame thumbnail from the generated MP4 for the Result Card
+        val previewPath = saveVideoPoster(context, tempOut)
 
         val fileName = "AiEnhancer_VID_${aiMode.uppercase()}_${System.currentTimeMillis()}.mp4"
         onProgress(0.94, "Saving MP4 to Movies/AiEnhancer...")
@@ -261,18 +354,49 @@ object VideoEditEngine {
         try { tempOut.delete() } catch (_: Exception) {}
 
         val outDur = ((trimEndMs - trimStartMs) / speed).toLong().coerceAtLeast(1L)
-        onProgress(1.0, "Saved ${displayW}×${displayH} video to Gallery!")
+        onProgress(1.0, "Generated ${finalW}×${finalH} video!")
         return VideoResult(
             savedUri = savedUri,
             fileName = fileName,
-            width = displayW,
-            height = displayH,
+            width = finalW,
+            height = finalH,
+            inputWidth = srcW,
+            inputHeight = srcH,
             durationMs = outDur,
             fileSizeBytes = fileSize,
             mode = aiMode,
             elapsedMs = System.currentTimeMillis() - startWall,
-            note = finalNote
+            note = finalNote,
+            engineUsed = engineUsed,
+            previewPath = previewPath
         )
+    }
+
+    private fun saveVideoPoster(context: Context, videoFile: File): String {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            val files = context.cacheDir.listFiles()
+            if (files != null) {
+                for (f in files) {
+                    if (f.name.startsWith("gen_preview_")) f.delete()
+                }
+            }
+            val dest = File(context.cacheDir, "gen_preview_${System.currentTimeMillis()}.jpg")
+            mmr.setDataSource(videoFile.absolutePath)
+            val bmp = mmr.getFrameAtTime(300_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(0L)
+            if (bmp != null) {
+                java.io.FileOutputStream(dest).use { fos ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, fos)
+                }
+                bmp.recycle()
+                dest.absolutePath
+            } else ""
+        } catch (_: Exception) {
+            ""
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
     }
 
     private fun even(v: Int): Int = if (v % 2 == 0) v else v - 1
@@ -340,7 +464,6 @@ object VideoEditEngine {
         srcH: Int,
         encW: Int,
         encH: Int,
-        srcRot: Int,
         shaderRotation: Float,
         orientationHint: Int,
         flipH: Boolean,
@@ -351,6 +474,7 @@ object VideoEditEngine {
         params: Map<String, Any?>,
         aiMode: String,
         selected: SelectedEncoder?,
+        includeColorTags: Boolean,
         cancelFlag: AtomicBoolean?,
         onProgress: (Double, String) -> Unit
     ) {
@@ -392,10 +516,12 @@ object VideoEditEngine {
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            // BT.709 limited-range SDR tags prevent washed-out colors in players
-            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            if (includeColorTags) {
+                // BT.709 limited-range SDR tags prevent washed-out colors in players
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
         }
 
         val encoder = if (selected != null) {
@@ -417,7 +543,6 @@ object VideoEditEngine {
         )
         val decoderSurface = Surface(egl.surfaceTexture)
         val decoder = MediaCodec.createDecoderByType(vMime)
-        videoFormat.setInteger(MediaFormat.KEY_ROTATION, srcRot)
         decoder.configure(videoFormat, decoderSurface, null, 0)
         decoder.start()
 
@@ -439,6 +564,8 @@ object VideoEditEngine {
         val encInfo = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
+        var eosSignaled = false
+        var eosSpinCount = 0
         val spanUs = max(1L, endUs - startUs)
 
         try {
@@ -462,13 +589,19 @@ object VideoEditEngine {
                 }
 
                 // Drain encoder
+                var drainedAny = false
                 while (true) {
-                    val encIdx = encoder.dequeueOutputBuffer(encInfo, 0)
+                    val encIdx = encoder.dequeueOutputBuffer(encInfo, if (eosSignaled) 10_000L else 0L)
                     if (encIdx == MediaCodec.INFO_TRY_AGAIN_LATER) break
+                    drainedAny = true
                     if (encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         muxVideoTrack = muxer.addTrack(encoder.outputFormat)
                         if (keepAudio && audioFormat != null) {
-                            muxAudioTrack = muxer.addTrack(audioFormat)
+                            muxAudioTrack = try {
+                                muxer.addTrack(audioFormat)
+                            } catch (_: Exception) {
+                                -1 // Skip unsupported audio codec (e.g., opus/amr) instead of failing video!
+                            }
                         }
                         muxer.start()
                         muxerStarted = true
@@ -490,25 +623,35 @@ object VideoEditEngine {
                     }
                 }
 
+                if (eosSignaled && !drainedAny) {
+                    eosSpinCount++
+                    if (eosSpinCount > 1500) break
+                } else if (drainedAny) {
+                    eosSpinCount = 0
+                }
+
                 // Drain decoder
-                val decIdx = decoder.dequeueOutputBuffer(decInfo, 10_000)
-                if (decIdx >= 0) {
-                    val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val inRange = decInfo.presentationTimeUs >= startUs
-                    val render = decInfo.size != 0 && inRange
-                    decoder.releaseOutputBuffer(decIdx, render)
-                    if (render) {
-                        val relUs = (decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)
-                        val scaledUs = (relUs / speed).toLong()
-                        egl.drawFrame(scaledUs * 1000L)
-                        val frac = (relUs.toDouble() / spanUs.toDouble()).coerceIn(0.0, 1.0)
-                        onProgress(
-                            0.10 + frac * 0.80,
-                            "Enhancing video ${(frac * 100).toInt()}% (${if (selected?.isSoftware == true) "SW" else "HW"} BT.709)..."
-                        )
-                    }
-                    if (eos) {
-                        encoder.signalEndOfInputStream()
+                if (!eosSignaled) {
+                    val decIdx = decoder.dequeueOutputBuffer(decInfo, 10_000)
+                    if (decIdx >= 0) {
+                        val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val inRange = decInfo.presentationTimeUs >= startUs
+                        val render = decInfo.size != 0 && inRange
+                        decoder.releaseOutputBuffer(decIdx, render)
+                        if (render) {
+                            val relUs = (decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)
+                            val scaledUs = (relUs / speed).toLong()
+                            egl.drawFrame(scaledUs * 1000L)
+                            val frac = (relUs.toDouble() / spanUs.toDouble()).coerceIn(0.0, 1.0)
+                            onProgress(
+                                0.10 + frac * 0.80,
+                                "Enhancing video ${(frac * 100).toInt()}% (${if (selected?.isSoftware == true) "SW" else "HW"} ${encW}×${encH})..."
+                            )
+                        }
+                        if (eos) {
+                            eosSignaled = true
+                            encoder.signalEndOfInputStream()
+                        }
                     }
                 }
             }
@@ -588,22 +731,23 @@ object VideoEditEngine {
         private val quadBuf: FloatBuffer
         private val uvBuf: FloatBuffer
 
-        private val uExposure = ((params["exposure"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uBrightness = ((params["brightness"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uContrast = ((params["contrast"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uSaturation = ((params["saturation"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uWarmth = ((params["warmth"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uTint = ((params["tint"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uVignette = ((params["vignette"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uFade = ((params["fade"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uSepia = ((params["sepia"] as? Number)?.toFloat() ?: 0f) / 100f
-        private val uGray = if (params["grayscale"] as? Boolean == true) 1f else 0f
-        private val uSharp = (((params["sharpness"] as? Number)?.toFloat() ?: 38f) / 100f).coerceIn(0.15f, 1.15f)
-        private val uDeblock = (((params["denoise"] as? Number)?.toFloat() ?: 28f) / 100f).coerceIn(0.1f, 0.9f)
+        private val colorLock = params["colorLock"] as? Boolean ?: false
+        private val uExposure = if (colorLock) 0f else ((params["exposure"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uBrightness = if (colorLock) 0f else ((params["brightness"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uContrast = if (colorLock) 0f else ((params["contrast"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uSaturation = if (colorLock) 0f else ((params["saturation"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uWarmth = if (colorLock) 0f else ((params["warmth"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uTint = if (colorLock) 0f else ((params["tint"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uVignette = if (colorLock) 0f else ((params["vignette"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uFade = if (colorLock) 0f else ((params["fade"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uSepia = if (colorLock) 0f else ((params["sepia"] as? Number)?.toFloat() ?: 0f) / 100f
+        private val uGray = if (colorLock) 0f else if (params["grayscale"] as? Boolean == true) 1f else 0f
+        private val uSharp = (((params["sharpness"] as? Number)?.toFloat() ?: 58f) / 100f).coerceIn(0.35f, 1.2f)
+        private val uDeblock = (((params["denoise"] as? Number)?.toFloat() ?: 26f) / 100f).coerceIn(0.1f, 0.85f)
         private val uLine = when (aiMode) {
-            "helium" -> 0.58f
-            "argon" -> 0.44f
-            else -> 0.30f
+            "helium" -> 0.68f
+            "argon" -> 0.54f
+            else -> 0.36f
         }
 
         init {

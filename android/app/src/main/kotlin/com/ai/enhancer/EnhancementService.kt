@@ -89,8 +89,8 @@ class EnhancementService : Service() {
                             emitEvent("progress", mapOf("progress" to p, "message" to "$msg${if (eta.isNotEmpty()) " • $eta" else ""}"))
                         }
                         showCompletedNotification(
-                            "Video Saved (${res.width}×${res.height})",
-                            "Tap to open in Gallery • Movies/AiEnhancer",
+                            "Video Enhanced (${res.width}×${res.height})",
+                            "${res.engineUsed} • Movies/AiEnhancer",
                             res.savedUri,
                             "video/mp4"
                         )
@@ -102,11 +102,15 @@ class EnhancementService : Service() {
                                 "fileName" to res.fileName,
                                 "width" to res.width,
                                 "height" to res.height,
+                                "inputWidth" to res.inputWidth,
+                                "inputHeight" to res.inputHeight,
                                 "durationMs" to res.durationMs,
                                 "fileSizeBytes" to res.fileSizeBytes,
                                 "mode" to res.mode,
                                 "elapsedMs" to res.elapsedMs,
-                                "note" to res.note
+                                "note" to res.note,
+                                "engineUsed" to res.engineUsed,
+                                "previewPath" to res.previewPath
                             )
                         )
                     }

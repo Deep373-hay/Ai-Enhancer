@@ -403,8 +403,8 @@ object OnnxRealEsrganEngine {
         val bandBuffer = IntArray(dstW * bandMaxRows)
         val stripBuffer = IntArray(dstW * 16)
 
-        // Real AI Before/After preview (max 2048px long edge, built strictly from AI output pixels!)
-        val prevScale = min(1.0, 2048.0 / max(dstW, dstH).toDouble())
+        // Real AI preview (max 2560px long edge, built strictly from AI output pixels!)
+        val prevScale = min(1.0, 2560.0 / max(dstW, dstH).toDouble())
         val prevW = max(1, (dstW * prevScale).roundToInt())
         val prevH = max(1, (dstH * prevScale).roundToInt())
         val prevBmp = if (previewOutFile != null) Bitmap.createBitmap(prevW, prevH, Bitmap.Config.ARGB_8888) else null
